@@ -8,5 +8,7 @@ backend/data/
 backend/uploads/
 backend/backup/
 .env
-database/*.tmp
-database/images/*.jpg
+.env.*
+!.env.example
+*.tmp
+database/images/

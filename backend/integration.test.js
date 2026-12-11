@@ -135,6 +135,13 @@ test('Grably with MySQL and MongoDB', { timeout: 90000 }, async t => {
     await t.test('registration, password hashes, cookies and roles', async () => {
       await call('/health', 200);
       await call('/auth/me', 401);
+      await call('/account/profile', 401);
+      await call('/admin/users', 401);
+      for (const fields of [{ email: 'invalid-address' }, { password: 'short' }]) {
+        await call('/auth/register', 400, { method: 'POST', body: {
+          name: 'Receiver', role: 'receiver', email: prefix + '@example.test', password, ...fields,
+        } });
+      }
       await call('/auth/register', 400, { method: 'POST', body: {
         name: 'Admin', role: 'admin', email: prefix + '@example.test', password,
       } });
@@ -142,6 +149,9 @@ test('Grably with MySQL and MongoDB', { timeout: 90000 }, async t => {
       receiver = await register('receiver', 'receiver');
       ngo = await register('ngo', 'ngo');
       organiser = await register('organiser', 'organiser');
+      await call('/auth/register', 409, { method: 'POST', body: {
+        name: 'Duplicate', role: 'receiver', email: receiver.email, password,
+      } });
       const [rows] = await mysqlConnection.execute('SELECT password_hash FROM users WHERE id=?', [donor.id]);
       assert.ok(await bcrypt.compare(password, rows[0].password_hash));
       assert.notEqual(rows[0].password_hash, password);

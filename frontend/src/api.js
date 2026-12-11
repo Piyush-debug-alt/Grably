@@ -101,5 +101,6 @@ export function useClock() {
 import { useEffect, useState } from 'react';
 import { demoApi } from './demo';
 
-export const demoMode = import.meta.env.VITE_GRABLY_MODE !== 'connected';
+// Demo data is available only when explicitly enabled on the Vite dev server.
+export const demoMode = import.meta.env.DEV && import.meta.env.VITE_GRABLY_MODE === 'demo';
 

@@ -211,12 +211,12 @@ export default function App() {
           <Route path="/messages" element={<Messages />} />
           <Route path="/chat/:id" element={<ChatRoute />} />
         </Route>
-        <Route element={<Protected roles={['admin']}><Workspace {...workspace} type="admin" /></Protected>}>
-          <Route path="/admin" element={<Admin />} />
+        <Route element={<Protected><Workspace {...workspace} type="admin" /></Protected>}>
+          <Route path="/admin" element={<Protected roles={['admin']}><Admin /></Protected>} />
         </Route>
-        <Route element={<Protected roles={owners}><Workspace {...workspace} type="listing-editor" /></Protected>}>
-          <Route path="/listings/new" element={<CreateListing />} />
-          <Route path="/listings/:id/edit" element={<EditListing />} />
+        <Route element={<Protected><Workspace {...workspace} type="listing-editor" /></Protected>}>
+          <Route path="/listings/new" element={<Protected roles={owners}><CreateListing /></Protected>} />
+          <Route path="/listings/:id/edit" element={<Protected roles={owners}><EditListing /></Protected>} />
         </Route>
         <Route element={<Layout {...workspace} homePath={homePath} teamLink={teamLink} fullWidth={fullWidthHome} />}>
           <Route path="/" element={home} />
@@ -263,6 +263,7 @@ function SiteLayout({ navigation, layout, homePath, teamLink, fullWidth, connect
 }
 
 function Workspace({ navigation, connection, error, type }) {
+  const { user } = useAuth();
   return <>
     {navigation}
     <main id="main" tabIndex={-1} className={type + '-workspace shell content'}>
@@ -272,7 +273,7 @@ function Workspace({ navigation, connection, error, type }) {
         <AccountNavigation />
         <div className="workspace-body"><Outlet /></div>
       </div> : <>
-        {type === 'admin' && <nav className="admin-nav" aria-label="Administration sections">
+        {type === 'admin' && user.role === 'admin' && <nav className="admin-nav" aria-label="Administration sections">
           <Link to="/admin">Overview</Link><Link to="/admin#moderation">Listing reports</Link><Link to="/admin#users">Users</Link>
         </nav>}
         <Outlet />
