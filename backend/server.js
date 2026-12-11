@@ -3,7 +3,7 @@ const path = require('node:path');
 const express = require('express');
 const cors = require('cors');
 const morgan = require('morgan');
-const { connect } = require('./database');
+const { connect, redisStatus } = require('./database');
 const { Listing, Event, Message } = require('./models');
 const auth = require('./auth');
 const listings = require('./listings');
@@ -38,7 +38,7 @@ function createApp() {
   morgan.token('route', req => req.originalUrl.split('?')[0]);
   app.use('/api', morgan(':method :route :status :response-time ms'));
   app.use('/api', express.json({ limit: '32kb' }));
-  app.get('/api/health', (req, res) => res.json({ ok: true }));
+  app.get('/api/health', (req, res) => res.json({ ok: true, redis: redisStatus() }));
   app.use('/api/auth', auth.router);
   app.use('/api/listings', listings.router);
   app.use('/api/requests', requests.router);

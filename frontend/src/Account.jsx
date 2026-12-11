@@ -561,6 +561,7 @@ function Contributions({ completed }) {
   for (const item of completed || []) totals[item.unit] = (totals[item.unit] || 0) + Number(item.quantity);
   return <section className="dashboard-section">
     <h2>Personal impact</h2>
+    {completed?.length > 0 && <p>{completed.filter(item => item.listing?.type === 'donation').length} completed donations · {completed.filter(item => item.listing?.type === 'sale').length} completed sales</p>}
     {completed?.length === 0 && <p>Food totals appear after your first completed collection.</p>}
     {completed?.length > 0 && <ul className="quantity-list">{Object.entries(totals).map(([unit, value]) =>
       <li key={unit}><strong>{value.toLocaleString('en-IN', { maximumFractionDigits: 2 })}</strong> {unit} collected</li>)}</ul>}

@@ -55,12 +55,13 @@ router.get('/joined', authenticate, async (req, res) => {
 
 router.get('/:id', async (req, res) => {
   const item = await Event.findById(mongoId(req.params.id)).lean();
-  if (!item || item.cancelled) fail(404, 'Event not found.');
+  if (!item) fail(404, 'Event not found.');
+  const user = await viewer(req);
+  if (item.cancelled && item.organiserId !== user?.id && !item.participants.includes(user?.id)) fail(404, 'Event not found.');
   if (!item.organiserName) {
     const [organiser] = await sql('SELECT name FROM users WHERE id=?', [item.organiserId]);
     item.organiserName = organiser?.name;
   }
-  const user = await viewer(req);
   res.json(publicEvent(item, user?.id));
 });
 
@@ -68,7 +69,7 @@ async function notifyParticipants(item, action) {
   try {
     await transaction(async connection => {
       for (const userId of item.participants) {
-        await notify(userId, item.name + ' was ' + action + '.', action === 'cancelled' ? '/events' : '/events/' + item.id, connection);
+        await notify(userId, item.name + ' was ' + action + '.', '/events/' + item.id, connection);
       }
     });
   } catch {
@@ -104,12 +105,13 @@ router.delete('/:id', authenticate, organisers, async (req, res) => {
 });
 
 router.post('/:id/join', authenticate, async (req, res) => {
-  // Both conditions are checked by MongoDB in the same update.
+  // Ownership, availability, duplicates and capacity are checked in one atomic update.
   const item = await Event.findOneAndUpdate({
-    _id: mongoId(req.params.id), cancelled: false, startsAt: { $gt: new Date() }, participants: { $ne: req.user.id },
+    _id: mongoId(req.params.id), organiserId: { $ne: req.user.id }, cancelled: false,
+    startsAt: { $gt: new Date() }, participants: { $ne: req.user.id },
     $expr: { $lt: [{ $size: '$participants' }, '$maxSeats'] },
   }, { $addToSet: { participants: req.user.id } }, { new: true });
-  if (!item) fail(409, 'This event is full, unavailable, or you already joined.');
+  if (!item) fail(409, 'This event is full, unavailable, organised by you, or you already joined.');
   res.json(publicEvent(item, req.user.id));
 });
 

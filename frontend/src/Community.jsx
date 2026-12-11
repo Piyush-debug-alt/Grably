@@ -1,8 +1,15 @@
 import { useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { api, formatDate, localDate, roleNames, useResource } from './api';
+import { api, formatDate, localDate, roleNames, useClock, useResource } from './api';
 import { ConfirmButton, useAuth } from './auth';
 import { Icon } from './Icons';
+
+function eventStatus(event, now) {
+  if (event.cancelled) return 'Cancelled';
+  if (Date.parse(event.endsAt) <= now) return 'Completed';
+  if (Date.parse(event.startsAt) <= now) return 'In progress';
+  return event.remainingSeats > 0 ? 'Upcoming' : 'Fully booked';
+}
 
 export function Events({ mine = false, joined = false }) {
   const { data, error, reload } = useResource(mine ? '/events/mine' : joined ? '/events/joined' : '/events');
@@ -10,6 +17,7 @@ export function Events({ mine = false, joined = false }) {
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState('');
   const [search, setSearch] = useState('');
+  const now = useClock();
   const query = search.trim().toLowerCase();
   const matches = data?.filter(item => [item.name, item.description, item.area, item.organiserName]
     .some(value => value?.toLowerCase().includes(query)));
@@ -47,11 +55,12 @@ export function Events({ mine = false, joined = false }) {
     {data?.length > 0 && matches.length === 0 && <p className="panel">No events match your search.</p>}
     {matches && <div className="cards">
       {matches.map(item => <article className="panel event-card" key={item.id}>
-        <h2>{item.cancelled ? item.name : <Link to={'/events/' + item.id}>{item.name}</Link>}</h2>
+        <h2><Link to={'/events/' + item.id}>{item.name}</Link></h2>
         <p className="event-date with-icon"><Icon name="calendar" size={16} /> {item.area} · {formatDate(item.startsAt)}</p>
         <p className="muted">Organised by {item.organiserName || 'a community organiser'}</p>
         <p>{item.description}</p>
-        <p className="event-capacity">{item.cancelled ? 'Cancelled' : item.remainingSeats ? item.remainingSeats + ' of ' + item.maxSeats + ' seats available' : 'Full'}</p>
+        <p className="event-capacity">{eventStatus(item, now)}{!item.cancelled && Date.parse(item.startsAt) > now &&
+          ' · ' + item.remainingSeats + ' of ' + item.maxSeats + ' seats available'}</p>
         {item.joined && !item.cancelled && <p className="badge">Joined</p>}
         {mine && <p>{item.joinedCount} joined</p>}
         {mine && !item.cancelled && <div className="flex flex-wrap gap-3">
@@ -73,6 +82,7 @@ export function EventDetails() {
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState('');
   const [joinedId, setJoinedId] = useState(null);
+  const now = useClock();
 
   async function join() {
     setBusy(true);
@@ -83,13 +93,15 @@ export function EventDetails() {
       reload();
     } catch (error) {
       setFailure(error.message);
+      reload();
     } finally {
       setBusy(false);
     }
   }
 
   if (!event) return <p role={error ? 'alert' : 'status'}>{error || 'Loading event…'}</p>;
-  const accepting = !event.cancelled && Date.parse(event.startsAt) > Date.now() && event.remainingSeats > 0;
+  const status = eventStatus(event, now);
+  const ownsEvent = user?.id === event.organiserId;
   return <section className="panel event-detail">
     <Link className="back-link" to="/events">Back to events</Link>
     <div className="event-detail-grid">
@@ -102,14 +114,17 @@ export function EventDetails() {
         <div><dt>Area</dt><dd>{event.area}</dd></div>
         <div><dt>When</dt><dd>{formatDate(event.startsAt)} to {formatDate(event.endsAt)}</dd></div>
         <div><dt>Seats</dt><dd>{event.cancelled ? 'Cancelled' : event.remainingSeats + ' of ' + event.maxSeats + ' seats available'}</dd></div>
+        <div><dt>Status</dt><dd>{status}</dd></div>
       </dl>
     </div>
     {failure && <p className="notice error" role="alert">{failure}</p>}
-    {event.joined || joinedId === id ? <p className="notice" role="status">You’ve joined this event. <Link to="/events/joined">My joined events</Link></p>
-      : accepting && (user
-        ? user.id !== event.organiserId && <button disabled={busy} onClick={join}>{busy ? 'Joining…' : 'Join event'}</button>
+    {(event.joined || joinedId === id) && <p className="notice" role="status">{event.cancelled ? 'You had joined this event before it was cancelled.' : 'You’ve joined this event.'} <Link to="/events/joined">My joined events</Link></p>}
+    {!event.joined && joinedId !== id && !ownsEvent && status === 'Upcoming' && (user
+        ? <button disabled={busy} onClick={join}>{busy ? 'Joining…' : 'Join event'}</button>
         : <Link className="button" to="/login" state={{ from: '/events/' + id }}>Sign in to join</Link>)}
-    {user?.id === event.organiserId && !event.cancelled && Date.parse(event.endsAt) <= Date.now() &&
+    {ownsEvent && !event.cancelled && Date.parse(event.startsAt) > now &&
+      <Link className="button secondary" to={'/events/' + event.id + '/edit'}>Edit event</Link>}
+    {ownsEvent && status === 'Completed' &&
       <Link className="button" to={'/listings/new?event=' + event.id}>Donate leftovers</Link>}
   </section>;
 }
@@ -170,11 +185,12 @@ function Stats({ data }) {
   const figures = [
     ['Total listings', data.totalListings], ['Donations', data.donations],
     ['Sale listings', data.sales], ['Food collections', data.completedCollections],
+    ['Completed donations', data.completedDonations], ['Completed surplus sales', data.completedSales],
     ['Events', data.totalEvents],
   ];
   return <>
     <div className="cards stats">
-      {figures.map(([label, value]) => <div className="panel" key={label}>{label}<strong>{value}</strong></div>)}
+      {figures.filter(([, value]) => value != null).map(([label, value]) => <div className="panel" key={label}>{label}<strong>{value}</strong></div>)}
     </div>
     <section className="panel">
       <h2>Food collected by unit</h2>
@@ -192,14 +208,15 @@ export function Impact() {
 function AdminStats({ data }) {
   const groups = [
     ['Platform activity', [['Total users', data.totalUsers], ['Active listings', data.activeListings], ['Total listings', data.totalListings], ['Completed collections', data.completedCollections]]],
-    ['Food sharing', [['Donation listings', data.donations], ['Sale listings', data.sales]]],
+    ['Food sharing', [['Donation listings', data.donations], ['Sale listings', data.sales],
+      ['Completed donations', data.completedDonations], ['Completed surplus sales', data.completedSales]]],
     ['Moderation', [['Reported listings', data.reportedListings], ['Open reports', data.openReports]]],
     ['Events', [['Total events', data.totalEvents], ['Upcoming events', data.upcomingEvents]]],
   ];
   return <div className="admin-metrics">
     {groups.map(([group, facts]) => <section key={group} className="admin-stat-group">
       <h2>{group}</h2>
-      <dl>{facts.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
+      <dl>{facts.filter(([, value]) => value != null).map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
       {group === 'Food sharing' && <div className="admin-quantities">
         <h3>Food collected by unit</h3>
         {data.quantities.length ? <ul className="quantity-list">{data.quantities.map(item => <li key={item.unit}>{item.quantity} {item.unit}</li>)}</ul> : <p>No collections yet.</p>}

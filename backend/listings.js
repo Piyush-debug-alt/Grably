@@ -314,6 +314,7 @@ async function withdraw(id, user) {
     await sql("UPDATE requests SET status='cancelled' WHERE listing_id=? AND status IN ('pending','approved')", [id], connection);
   });
   await invalidate(id);
+  await cache(client => client.del('grably:listing:expiry:' + id));
   if (mediaKey) {
     try {
       await removeMedia(mediaKey);

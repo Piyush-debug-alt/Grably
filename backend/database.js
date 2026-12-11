@@ -75,6 +75,11 @@ async function cache(work) {
   }
 }
 
+function redisStatus() {
+  if (!redis) return 'not configured';
+  return redis.isReady ? 'connected' : 'unavailable';
+}
+
 async function notify(userId, message, link, connection) {
   await sql('INSERT INTO notifications (user_id, message, link) VALUES (?, ?, ?)', [userId, message, link], connection);
 }
@@ -85,4 +90,4 @@ async function close() {
   await pool.end();
 }
 
-module.exports = { connect, close, sql, transaction, lockListing, cache, notify };
+module.exports = { connect, close, sql, transaction, lockListing, cache, redisStatus, notify };

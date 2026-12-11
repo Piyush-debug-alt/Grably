@@ -8,6 +8,12 @@ CREATE TABLE IF NOT EXISTS users (
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 ) ENGINE=InnoDB;
 
+CREATE TABLE IF NOT EXISTS revoked_sessions (
+  token_hash CHAR(64) PRIMARY KEY,
+  expires_at TIMESTAMP NOT NULL,
+  INDEX (expires_at)
+) ENGINE=InnoDB;
+
 CREATE TABLE IF NOT EXISTS profiles (
   user_id INT UNSIGNED PRIMARY KEY,
   organisation VARCHAR(100) NOT NULL DEFAULT '',

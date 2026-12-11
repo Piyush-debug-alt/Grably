@@ -11,7 +11,6 @@ const cookieName = 'grably_session';
 const sessionMs = 12 * 60 * 60 * 1000;
 const cookieOptions = { httpOnly: true, sameSite: 'lax', path: '/', secure: process.env.COOKIE_SECURE === 'true' };
 const attempts = new Map();
-const signedOutSessions = new Set();
 let attemptWindow;
 
 function emailOf(value) {
@@ -47,15 +46,14 @@ function readSession(cookie) {
     fail(401, 'Sign in again.');
   }
   const key = createHash('sha256').update(token).digest('hex');
-  if (signedOutSessions.has(key)) fail(401, 'Sign in again.');
   return { payload, key };
 }
 
 async function userFromCookie(cookie, forSocket = false) {
   const { payload, key } = readSession(cookie);
-  const [user] = await sql('SELECT id, name, email, role, donor_kind AS donorKind FROM users WHERE id = ?', [Number(payload.sub)]);
-  if (!user) fail(401, 'Account unavailable.');
-  if (signedOutSessions.has(key)) fail(401, 'Sign in again.');
+  const [user] = await sql(`SELECT u.id, u.name, u.email, u.role, u.donor_kind AS donorKind
+    FROM users u WHERE u.id=? AND NOT EXISTS (SELECT 1 FROM revoked_sessions WHERE token_hash=?)`, [Number(payload.sub), key]);
+  if (!user) fail(401, 'Sign in again.');
   if (forSocket) {
     user.sessionExpiresAt = payload.exp * 1000;
     user.sessionKey = key;
@@ -123,7 +121,7 @@ router.post('/login', limitAuth, async (req, res) => {
   res.json(user);
 });
 
-router.post('/logout', (req, res) => {
+router.post('/logout', async (req, res) => {
   let session;
   try {
     session = readSession(req.headers.cookie);
@@ -131,9 +129,9 @@ router.post('/logout', (req, res) => {
     // Clearing an absent, expired or already signed-out cookie is safe.
   }
   if (session) {
-    // Keep the signed-out token blocked in this process until it would expire.
-    signedOutSessions.add(session.key);
-    setTimeout(() => signedOutSessions.delete(session.key), Math.max(0, session.payload.exp * 1000 - Date.now())).unref();
+    // Store only the fingerprint, until the original JWT expiry.
+    await sql('INSERT IGNORE INTO revoked_sessions (token_hash, expires_at) VALUES (?, ?)',
+      [session.key, new Date(session.payload.exp * 1000)]);
     req.app.locals.disconnectChatSession?.(session.key);
   }
   res.clearCookie(cookieName, cookieOptions);
@@ -157,8 +155,10 @@ async function setupAdmin() {
 const listingOwner = allow('donor', 'receiver', 'organiser');
 const foodRequester = allow('donor', 'receiver', 'ngo');
 
-function isSignedOut(sessionKey) {
-  return signedOutSessions.has(sessionKey);
+async function requireActiveSession(user) {
+  if (user.sessionExpiresAt <= Date.now()) fail(401, 'Sign in again.');
+  const [revoked] = await sql('SELECT 1 FROM revoked_sessions WHERE token_hash=?', [user.sessionKey]);
+  if (revoked) fail(401, 'Sign in again.');
 }
 
-module.exports = { router, authenticate, allow, listingOwner, foodRequester, userFromCookie, setupAdmin, isSignedOut };
+module.exports = { router, authenticate, allow, listingOwner, foodRequester, userFromCookie, setupAdmin, requireActiveSession };

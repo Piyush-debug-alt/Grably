@@ -211,6 +211,7 @@ async function requestParticipant(id, userId) {
 }
 
 async function expireListings() {
+  await sql('DELETE FROM revoked_sessions WHERE expires_at <= UTC_TIMESTAMP()');
   const open = await sql("SELECT DISTINCT listing_id FROM requests WHERE status IN ('pending','approved')");
   const withdrawn = await Listing.find({ _id: { $in: open.map(item => item.listing_id) }, status: 'withdrawn' }).select('_id');
   for (const item of withdrawn) {

@@ -11,16 +11,23 @@ admin.use(authenticate, allow('admin'));
 async function stats() {
   const [listings, orders, events] = await Promise.all([
     Listing.aggregate([{ $group: { _id: '$type', count: { $sum: 1 } } }]),
-    sql("SELECT unit, SUM(quantity) AS quantity, COUNT(*) AS count FROM orders WHERE status='collected' GROUP BY unit"),
+    sql("SELECT listing_id, unit, quantity FROM orders WHERE status='collected'"),
     Event.countDocuments(),
   ]);
   const donations = listings.find(row => row._id === 'donation')?.count || 0;
   const sales = listings.find(row => row._id === 'sale')?.count || 0;
-  const completed = orders.reduce((total, row) => total + Number(row.count), 0);
+  // A collected SQL order counts once. Its Mongo listing retains its original type.
+  const collectedListings = await Listing.find({ _id: { $in: orders.map(order => order.listing_id) } }).select('type').lean();
+  const totals = new Map();
+  for (const order of orders) {
+    totals.set(order.unit, (totals.get(order.unit) || 0) + Math.round(Number(order.quantity) * 100));
+  }
   return {
-    totalListings: donations + sales, donations, sales, completedCollections: completed,
-    completedOrders: completed, totalEvents: events,
-    quantities: orders.map(row => ({ unit: row.unit, quantity: Number(row.quantity) })),
+    totalListings: donations + sales, donations, sales, completedCollections: orders.length,
+    completedOrders: orders.length, totalEvents: events,
+    completedDonations: collectedListings.filter(item => item.type === 'donation').length,
+    completedSales: collectedListings.filter(item => item.type === 'sale').length,
+    quantities: [...totals].sort(([a], [b]) => a.localeCompare(b)).map(([unit, quantity]) => ({ unit, quantity: quantity / 100 })),
   };
 }
 

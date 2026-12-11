@@ -340,7 +340,7 @@ function events(state, user, method, id, action, body) {
       return !item.cancelled && item.endsAt > now();
     }).sort((a, b) => a.startsAt.localeCompare(b.startsAt)).map(item => eventView(state, item, user));
     const item = find(state.events, id, 'Event');
-    if (item.cancelled) fail(404, 'Event not found.');
+    if (item.cancelled && item.organiserId !== user?.id && !item.participants.includes(user?.id)) fail(404, 'Event not found.');
     return eventView(state, item, user);
   }
   allow(user);
@@ -359,7 +359,7 @@ function events(state, user, method, id, action, body) {
   if (item && item.organiserId !== user.id) fail(404, 'Event not found.');
   if (method === 'DELETE') {
     item.cancelled = true;
-    for (const id of item.participants) notify(state, id, item.name + ' was cancelled.', '/events/joined');
+    for (const id of item.participants) notify(state, id, item.name + ' was cancelled.', '/events/' + item.id);
     return null;
   }
   const maxSeats = Number(body.maxSeats);

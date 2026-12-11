@@ -1,6 +1,6 @@
 const { Server } = require('socket.io');
 const { Message } = require('./models');
-const { userFromCookie, isSignedOut } = require('./auth');
+const { userFromCookie, requireActiveSession } = require('./auth');
 const { requestParticipant } = require('./requests');
 const { fail, text } = require('./validation');
 const { sql } = require('./database');
@@ -32,8 +32,8 @@ function attachChat(server, origins, app) {
   });
   io.on('connection', socket => {
     const user = socket.data.user;
-    if (isSignedOut(user.sessionKey) || user.sessionExpiresAt <= Date.now()) return socket.disconnect(true);
     socket.join('session:' + user.sessionKey);
+    requireActiveSession(user).catch(() => socket.disconnect(true));
     const timer = setTimeout(() => socket.disconnect(true), Math.max(0, user.sessionExpiresAt - Date.now()));
     socket.on('disconnect', () => clearTimeout(timer));
     socket.on('chat:join', async (input, reply) => {
@@ -42,6 +42,7 @@ function attachChat(server, origins, app) {
       socket.data.joining = true;
       try {
         const request = await requestParticipant(input?.requestId, user.id);
+        await requireActiveSession(user);
         if (!socket.connected) return;
         const room = 'request:' + request.id;
         // Each socket listens to one request room at a time.
@@ -63,6 +64,7 @@ function attachChat(server, origins, app) {
       if (typeof reply !== 'function') return;
       try {
         const request = await requestParticipant(input?.requestId, user.id);
+        await requireActiveSession(user);
         const room = 'request:' + request.id;
         if (!socket.connected || !socket.rooms.has(room)) fail(403, 'Open the request chat before sending a message.');
         const message = await Message.create({
