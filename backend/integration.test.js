@@ -163,6 +163,9 @@ test('Grably with MySQL and MongoDB', { timeout: 90000 }, async t => {
       await call('/auth/logout', 403, { method: 'POST', cookie: donor.cookie, headers: { Origin: 'https://outside.example.test' } });
       const logout = await call('/auth/logout', 204, { method: 'POST', cookie: donor.cookie });
       assert.match(logout.headers.get('set-cookie'), /grably_session=;/);
+      await call('/auth/me', 401, { cookie: donor.cookie });
+      const donorLogin = await call('/auth/login', 200, { method: 'POST', body: { email: donor.email, password } });
+      donor.cookie = donorLogin.headers.get('set-cookie').split(';')[0];
       await call('/admin/users', 403, { cookie: receiver.cookie });
     });
 
@@ -313,17 +316,37 @@ test('Grably with MySQL and MongoDB', { timeout: 90000 }, async t => {
     });
 
     await t.test('approval race, pickup privacy, collection, rejection and expiry', async () => {
+      await call('/requests', 401, { method: 'POST', body: { listingId: lot.id } });
+      await call('/requests', 403, { method: 'POST', cookie: organiser.cookie, body: { listingId: lot.id } });
+      await call('/requests', 400, { method: 'POST', cookie: receiver.cookie, body: { listingId: 'invalid' } });
       await call('/requests/pickup/' + lot.id, 401);
       await call('/requests/pickup/' + lot.id, 403, { cookie: receiver.cookie });
       const users = [receiver, ngo];
       const pending = [];
       for (const user of users) {
-        pending.push((await call('/requests', 201, { method: 'POST', cookie: user.cookie, body: { listingId: lot.id } })).data);
+        pending.push((await call('/requests', 201, { method: 'POST', cookie: user.cookie, body: {
+          listingId: lot.id, receiverId: organiser.id, ownerId: admin.id, price: 1, quantity: 100,
+        } })).data);
       }
+      const requestIds = pending.map(item => item.id);
+      const [storedRequests] = await mysqlConnection.execute('SELECT owner_id, receiver_id FROM requests WHERE id IN (?,?) ORDER BY id', requestIds);
+      assert.deepEqual(storedRequests.map(row => [row.owner_id, row.receiver_id]), users.map(user => [donor.id, user.id]));
+      const unrelated = (await call('/requests/incoming', 200, { cookie: organiser.cookie })).data;
+      assert.ok(!unrelated.some(row => requestIds.includes(row.id)));
       await call('/requests', 409, { method: 'POST', cookie: receiver.cookie, body: { listingId: lot.id } });
       await call('/requests/' + pending[0].id + '/approve', 404, { method: 'POST', cookie: organiser.cookie });
-      const decisions = await Promise.all(pending.map(item => call('/requests/' + item.id + '/approve', undefined,
-        { method: 'POST', cookie: donor.cookie })));
+      // Queue both approvals behind an existing lock before letting them compete.
+      await mysqlConnection.beginTransaction();
+      let approvals;
+      try {
+        await mysqlConnection.execute('SELECT listing_id FROM listing_locks WHERE listing_id=? FOR UPDATE', [lot.id]);
+        approvals = Promise.all(pending.map(item => call('/requests/' + item.id + '/approve', undefined,
+          { method: 'POST', cookie: donor.cookie })));
+        await new Promise(resolve => setTimeout(resolve, 80));
+      } finally {
+        await mysqlConnection.commit();
+      }
+      const decisions = await approvals;
       assert.deepEqual(decisions.map(item => item.status).sort(), [200, 409]);
       const winner = decisions.findIndex(item => item.status === 200);
       request = pending[winner];
@@ -335,10 +358,23 @@ test('Grably with MySQL and MongoDB', { timeout: 90000 }, async t => {
       assert.ok(!(await call('/listings', 200)).data.listings.some(item => item.id === lot.id));
       assert.equal((await call('/requests/pickup/' + lot.id, 200, { cookie: request.participant.cookie })).data.pickupAddress, 'Private fixture address');
       await call('/requests/pickup/' + lot.id, 403, { cookie: request.other.cookie });
+      const approved = (await call('/requests/mine', 200, { cookie: request.participant.cookie })).data.find(row => row.id === request.id);
+      assert.equal(approved.listing.status, 'reserved');
+      assert.equal(approved.listing.imageUrl, lot.imageUrl);
+      assert.equal(approved.listing.type, 'donation');
+      assert.ok(approved.approvedAt);
+      assert.equal(approved.pickupAddress, undefined);
+      assert.equal(approved.listing.pickupAddress, undefined);
+      const [allocations] = await mysqlConnection.execute('SELECT request_id FROM orders WHERE listing_id=?', [lot.id]);
+      assert.deepEqual(allocations.map(row => row.request_id), [request.id]);
       await call('/requests/' + request.id + '/collect', 404, { method: 'POST', cookie: request.other.cookie });
+      await call('/requests/' + pending[1 - winner].id + '/collect', 409, { method: 'POST', cookie: request.other.cookie });
       await call('/requests/' + request.id + '/collect', 200, { method: 'POST', cookie: request.participant.cookie });
+      const impact = (await call('/impact', 200)).data;
+      await call('/requests/' + request.id + '/collect', 200, { method: 'POST', cookie: donor.cookie });
+      assert.deepEqual((await call('/impact', 200)).data, impact);
       const notifications = (await call('/account/notifications', 200, { cookie: request.participant.cookie })).data;
-      assert.ok(notifications.items.some(item => item.message.includes('Request approved')));
+      assert.ok(notifications.items.some(item => item.message.includes('Request approved') && item.link === '/requests#request-' + request.id));
       const collection = notifications.items.find(item => item.message.includes('Collection completed'));
       assert.ok(collection);
       const mark = '/account/notifications/' + collection.id + '/read';
@@ -349,6 +385,14 @@ test('Grably with MySQL and MongoDB', { timeout: 90000 }, async t => {
       await call('/account/notifications/read', 204, { method: 'PATCH', cookie: request.participant.cookie });
       assert.equal((await call('/account/notifications', 200, { cookie: request.participant.cookie })).data.unread, 0);
       await call('/requests/pickup/' + lot.id, 403, { cookie: request.participant.cookie });
+      const withdrawn = (await call('/listings', 201, { method: 'POST', cookie: donor.cookie, body: photoForm(formFields()) })).data;
+      const cancelled = (await call('/requests', 201, { method: 'POST', cookie: receiver.cookie, body: { listingId: withdrawn.id } })).data;
+      await call('/listings/' + withdrawn.id, 204, { method: 'DELETE', cookie: donor.cookie });
+      const cancelledRow = (await call('/requests/mine', 200, { cookie: receiver.cookie })).data.find(row => row.id === cancelled.id);
+      assert.equal(cancelledRow.status, 'cancelled');
+      assert.equal(cancelledRow.listing.imageUrl, null);
+      await call('/requests/' + cancelled.id + '/approve', 409, { method: 'POST', cookie: donor.cookie });
+      await call('/requests/pickup/' + withdrawn.id, 403, { cookie: receiver.cookie });
       const active = (await call('/listings', 201, { method: 'POST', cookie: donor.cookie, body: photoForm(formFields()) })).data;
       const declined = (await call('/requests', 201, { method: 'POST', cookie: receiver.cookie, body: { listingId: active.id } })).data;
       await call('/requests/' + declined.id + '/reject', 200, { method: 'POST', cookie: donor.cookie });
@@ -381,9 +425,14 @@ test('Grably with MySQL and MongoDB', { timeout: 90000 }, async t => {
       assert.equal((await outside.timeout(3000).emitWithAck('chat:send', { ...payload, text: 'forbidden' })).ok, false);
       assert.equal((await from.timeout(3000).emitWithAck('chat:join', payload)).ok, true);
       assert.equal((await to.timeout(3000).emitWithAck('chat:join', payload)).ok, true);
+      assert.equal((await from.timeout(3000).emitWithAck('chat:send', { requestId: expired.requestId, text: 'Wrong room' })).ok, false);
+      assert.equal((await from.timeout(3000).emitWithAck('chat:send', { ...payload, text: ' ' })).ok, false);
       const live = once(to, 'chat:message', { signal: AbortSignal.timeout(5000) });
-      await from.timeout(3000).emitWithAck('chat:send', { ...payload, text: 'Thanks for collecting!' });
-      assert.equal((await live)[0].text, 'Thanks for collecting!');
+      await from.timeout(3000).emitWithAck('chat:send', { ...payload, senderId: organiser.id, text: 'Thanks for collecting!' });
+      const [delivered] = await live;
+      assert.equal(delivered.text, 'Thanks for collecting!');
+      assert.equal(delivered.senderId, donor.id);
+      assert.equal(delivered.pickupAddress, undefined);
       assert.equal(await Message.countDocuments({ requestId: request.id }), 1);
       to.disconnect();
       const again = socket(request.participant.cookie);
@@ -392,6 +441,18 @@ test('Grably with MySQL and MongoDB', { timeout: 90000 }, async t => {
       assert.equal(history.messages[0].text, 'Thanks for collecting!');
       assert.equal(history.conversation.name, lot.name);
       assert.equal(history.conversation.partner, donor.name);
+      assert.equal(history.conversation.pickupAddress, undefined);
+      const login = await call('/auth/login', 200, { method: 'POST', body: { email: donor.email, password } });
+      const secondCookie = login.headers.get('set-cookie').split(';')[0];
+      assert.notEqual(secondCookie, donor.cookie);
+      const second = socket(secondCookie);
+      await connectSocket(second);
+      assert.equal((await second.timeout(3000).emitWithAck('chat:join', payload)).ok, true);
+      const disconnected = once(second, 'disconnect', { signal: AbortSignal.timeout(5000) });
+      await call('/auth/logout', 204, { method: 'POST', cookie: secondCookie });
+      assert.equal((await disconnected)[0], 'io server disconnect');
+      assert.equal(from.connected, true);
+      assert.match((await connectSocket(socket(secondCookie), 'connect_error')).message, /Sign in/);
     });
 
     await t.test('event ownership, atomic seat limits and leftover donations', async () => {

@@ -80,8 +80,9 @@ async function start() {
   await auth.setupAdmin();
   await requests.expireListings();
   requests.scheduleExpiry();
-  const server = http.createServer(createApp());
-  attachChat(server, origins);
+  const app = createApp();
+  const server = http.createServer(app);
+  attachChat(server, origins, app);
   server.on('error', error => {
     console.error('Listen failed:', error.code);
     process.exit(1);

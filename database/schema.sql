@@ -74,6 +74,7 @@ CREATE TABLE IF NOT EXISTS orders (
   quantity DECIMAL(10,2) NOT NULL,
   unit VARCHAR(16) NOT NULL,
   status ENUM('approved','collected','expired','cancelled') NOT NULL DEFAULT 'approved',
+  approved_at TIMESTAMP NULL DEFAULT NULL,
   collected_at TIMESTAMP NULL,
   INDEX (status),
   FOREIGN KEY (request_id) REFERENCES requests(id)

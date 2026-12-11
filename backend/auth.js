@@ -1,6 +1,7 @@
 const express = require('express');
 const bcrypt = require('bcrypt');
 const jwt = require('jsonwebtoken');
+const { createHash, randomUUID } = require('node:crypto');
 const { sql, cache } = require('./database');
 const { fail, text } = require('./validation');
 
@@ -10,6 +11,7 @@ const cookieName = 'grably_session';
 const sessionMs = 12 * 60 * 60 * 1000;
 const cookieOptions = { httpOnly: true, sameSite: 'lax', path: '/', secure: process.env.COOKIE_SECURE === 'true' };
 const attempts = new Map();
+const signedOutSessions = new Set();
 let attemptWindow;
 
 function emailOf(value) {
@@ -27,25 +29,37 @@ function passwordOf(value) {
 
 function issueSession(res, user) {
   const token = jwt.sign({}, process.env.JWT_SECRET, {
-    algorithm: 'HS256', subject: String(user.id), issuer: 'grably', expiresIn: '12h',
+    algorithm: 'HS256', subject: String(user.id), issuer: 'grably', expiresIn: '12h', jwtid: randomUUID(),
   });
   res.cookie(cookieName, token, { ...cookieOptions, maxAge: sessionMs });
 }
 
-async function userFromCookie(cookie, includeExpiry = false) {
+function readSession(cookie) {
   const entry = (cookie || '').split(';').find(part => part.trim().startsWith(cookieName + '='));
   if (!entry) fail(401, 'Sign in to continue.');
+  const token = entry.trim().slice(cookieName.length + 1);
   let payload;
   try {
-    payload = jwt.verify(entry.trim().slice(cookieName.length + 1), process.env.JWT_SECRET, {
+    payload = jwt.verify(token, process.env.JWT_SECRET, {
       issuer: 'grably', algorithms: ['HS256'],
     });
   } catch {
     fail(401, 'Sign in again.');
   }
+  const key = createHash('sha256').update(token).digest('hex');
+  if (signedOutSessions.has(key)) fail(401, 'Sign in again.');
+  return { payload, key };
+}
+
+async function userFromCookie(cookie, forSocket = false) {
+  const { payload, key } = readSession(cookie);
   const [user] = await sql('SELECT id, name, email, role, donor_kind AS donorKind FROM users WHERE id = ?', [Number(payload.sub)]);
   if (!user) fail(401, 'Account unavailable.');
-  if (includeExpiry) user.sessionExpiresAt = payload.exp * 1000;
+  if (signedOutSessions.has(key)) fail(401, 'Sign in again.');
+  if (forSocket) {
+    user.sessionExpiresAt = payload.exp * 1000;
+    user.sessionKey = key;
+  }
   return user;
 }
 
@@ -110,6 +124,18 @@ router.post('/login', limitAuth, async (req, res) => {
 });
 
 router.post('/logout', (req, res) => {
+  let session;
+  try {
+    session = readSession(req.headers.cookie);
+  } catch {
+    // Clearing an absent, expired or already signed-out cookie is safe.
+  }
+  if (session) {
+    // Keep the signed-out token blocked in this process until it would expire.
+    signedOutSessions.add(session.key);
+    setTimeout(() => signedOutSessions.delete(session.key), Math.max(0, session.payload.exp * 1000 - Date.now())).unref();
+    req.app.locals.disconnectChatSession?.(session.key);
+  }
   res.clearCookie(cookieName, cookieOptions);
   res.status(204).end();
 });
@@ -131,4 +157,8 @@ async function setupAdmin() {
 const listingOwner = allow('donor', 'receiver', 'organiser');
 const foodRequester = allow('donor', 'receiver', 'ngo');
 
-module.exports = { router, authenticate, allow, listingOwner, foodRequester, userFromCookie, setupAdmin };
+function isSignedOut(sessionKey) {
+  return signedOutSessions.has(sessionKey);
+}
+
+module.exports = { router, authenticate, allow, listingOwner, foodRequester, userFromCookie, setupAdmin, isSignedOut };

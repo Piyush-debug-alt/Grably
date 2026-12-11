@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useParams, useSearchParams } from 'react-router-dom';
 import { io } from 'socket.io-client';
-import { api, demoMode, formatDate, money, foodQuantity, owners, receivers, useResource } from './api';
+import { api, demoMode, formatDate, money, foodQuantity, owners, receivers, useClock, useResource } from './api';
 import { ConfirmButton, useAuth } from './auth';
 import { CategoryIcon, Icon } from './Icons';
 
@@ -35,8 +35,15 @@ export function Requests({ incoming = false, fixedStatus = '' }) {
   const [message, setMessage] = useState('');
   const [params, setParams] = useSearchParams();
   const { hash } = useLocation();
+  const now = useClock();
   const selected = fixedStatus || params.get('status') || '';
-  const requests = selected ? data?.filter(item => item.status === selected) : data;
+  const rows = data?.map(item => {
+    if (['pending', 'approved'].includes(item.status) && Date.parse(item.expiresAt) <= now) {
+      return { ...item, status: 'expired' };
+    }
+    return item;
+  });
+  const requests = rows?.filter(item => !selected || item.status === selected);
   useEffect(() => {
     if (hash.startsWith('#request-') && data) {
       const card = document.getElementById(hash.slice(1));
@@ -65,6 +72,7 @@ export function Requests({ incoming = false, fixedStatus = '' }) {
       }
     } catch (error) {
       setFailure(error.message);
+      reload();
     } finally {
       setBusy(false);
     }
@@ -82,7 +90,7 @@ export function Requests({ incoming = false, fixedStatus = '' }) {
     <div className="request-tabs" role="group" aria-label="Request status">
       {[[ '', 'All requests'], ...Object.entries(statusNames)].map(([status, name]) => <button type="button" key={status}
         className="secondary" aria-pressed={selected === status} onClick={() => select(status)}>{status === 'collected' ? 'Completed' : name}
-        {data && <span>{status ? data.filter(item => item.status === status).length : data.length}</span>}
+        {rows && <span>{status ? rows.filter(item => item.status === status).length : rows.length}</span>}
       </button>)}
     </div></>}
     {(error || failure) && <p className="notice error" role="alert">{error || failure}</p>}
@@ -109,8 +117,7 @@ const statusDetails = {
 };
 
 function RequestCard({ item, incoming, busy, address, act }) {
-  const { data } = useResource(!item.listing && ['pending', 'rejected'].includes(item.status) ? '/listings/' + item.listingId : null);
-  const listing = item.listing || data;
+  const listing = item.listing;
   const quantity = item.quantity ?? item.listingQuantity;
   const unit = item.unit || item.listingUnit;
   const photo = listing?.mediaHidden ? null : listing?.imageUrl;
@@ -129,17 +136,20 @@ function RequestCard({ item, incoming, busy, address, act }) {
         <div className="request-facts muted">
           {quantity != null && unit && <span className="with-icon"><Icon name="box" size={16} />{foodQuantity(quantity, unit)}</span>}
           {item.area && <span className="with-icon"><Icon name="location" size={16} />{item.area}</span>}
-          <span className="with-icon"><Icon name="calendar" size={16} />{formatDate(item.collectedAt || item.createdAt)}</span>
+          <span className="with-icon"><Icon name="calendar" size={16} />Requested {formatDate(item.createdAt)}</span>
+          {item.approvedAt && <span>Approved {formatDate(item.approvedAt)}</span>}
+          {item.collectedAt && <span>Collected {formatDate(item.collectedAt)}</span>}
           <small className="record-reference">Request #{item.id} · Listing {item.listingId}</small>
         </div>
         <p className="request-explanation muted">{description}
           {item.status === 'approved' && item.expiresAt && <> Collect before {formatDate(item.expiresAt)}.</>}
+          {item.status === 'approved' && listing?.pickupWindow && <> Suggested pickup window: {listing.pickupWindow}.</>}
         </p>
       </div>
     </div>
     {item.status === 'approved' && address && <p className="notice" role="status">Pickup address: {address}</p>}
     <div className="actions request-actions">
-      {listing?.status === 'available' && <Link className="button secondary" to={'/listings/' + item.listingId}>View listing</Link>}
+      {listing?.status === 'available' && item.status !== 'expired' && <Link className="button secondary" to={'/listings/' + item.listingId}>View listing</Link>}
       <Link className="button secondary with-icon" to={'/chat/' + item.id}><Icon name="chat" size={16} /> Open chat</Link>
       {incoming && item.status === 'pending' && <>
         <ConfirmButton destructive disabled={busy} prompt="Reject this request?" onConfirm={() => act(item, 'reject')}>Reject</ConfirmButton>
@@ -250,7 +260,11 @@ export function Chat() {
     connection.on('chat:message', message => {
       setMessages(current => current.some(item => item.id === message.id) ? current : [...current, message]);
     });
-    connection.on('disconnect', () => setReady(false));
+    connection.on('disconnect', reason => {
+      setReady(false);
+      setSending(false);
+      if (reason === 'io server disconnect') setError('Chat session ended. Sign in again to continue.');
+    });
     connection.on('connect_error', error => setError(error.message || 'Could not connect to chat.'));
     connection.connect();
     return () => {

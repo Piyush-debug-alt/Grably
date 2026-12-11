@@ -26,6 +26,15 @@ async function connect() {
   for (const command of schema.split(';')) {
     if (command.trim()) await pool.query(command);
   }
+  // Existing orders keep an unknown approval time. New approvals record it explicitly.
+  const [columns] = await pool.query("SHOW COLUMNS FROM orders LIKE 'approved_at'");
+  if (!columns.length) {
+    try {
+      await pool.query('ALTER TABLE orders ADD COLUMN approved_at TIMESTAMP NULL DEFAULT NULL');
+    } catch (error) {
+      if (error.code !== 'ER_DUP_FIELDNAME') throw error;
+    }
+  }
   await mongoose.connect(process.env.MONGO_URI || 'mongodb://127.0.0.1:27017/grably', {
     serverSelectionTimeoutMS: 5000,
   });
@@ -53,9 +62,8 @@ async function transaction(work) {
 }
 
 async function lockListing(connection, id) {
-  // Listing edits and request decisions take the same MySQL row lock.
-  await sql('INSERT IGNORE INTO listing_locks (listing_id) VALUES (?)', [id], connection);
-  await sql('SELECT listing_id FROM listing_locks WHERE listing_id = ? FOR UPDATE', [id], connection);
+  // The insert or no-op update takes one exclusive lock until the transaction ends.
+  await sql('INSERT INTO listing_locks (listing_id) VALUES (?) ON DUPLICATE KEY UPDATE listing_id=listing_id', [id], connection);
 }
 
 async function cache(work) {

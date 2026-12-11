@@ -24,6 +24,7 @@ async function requestById(id, connection) {
 async function forRequest(id, work) {
   const request = await requestById(id);
   return transaction(async connection => {
+    // Recheck the request after acquiring the listing lock shared by all decisions.
     await lockListing(connection, request.listing_id);
     const current = await requestById(id, connection);
     return work(current, connection);
@@ -47,20 +48,45 @@ async function syncListing(id, orderStatus) {
 
 const requestColumns = `SELECT r.id, r.listing_id AS listingId, r.listing_name AS listingName,
   r.status, r.created_at AS createdAt, owner.name AS ownerName, receiver.name AS receiverName,
-  o.id AS orderId, o.collected_at AS collectedAt, o.quantity, o.unit
+  o.id AS orderId, o.status AS orderStatus, o.approved_at AS approvedAt, o.collected_at AS collectedAt, o.quantity, o.unit
   FROM requests r JOIN users owner ON owner.id=r.owner_id JOIN users receiver ON receiver.id=r.receiver_id
   LEFT JOIN orders o ON o.request_id=r.id`;
 
 async function requestList(field, id) {
   const rows = await sql(requestColumns + ' WHERE ' + field + '=? ORDER BY r.created_at DESC', [id]);
-  const listings = await Listing.find({ _id: { $in: rows.map(item => item.listingId) }, status: { $ne: 'withdrawn' } })
-    .select('area quantity unit expiresAt').lean();
+  if (!rows.length) return rows;
+  // Request cards need historical food details even when public discovery hides the listing.
+  const listings = await Listing.find({ _id: { $in: rows.map(item => item.listingId) } })
+    .select('area quantity unit expiresAt category type price imageUrl mediaHidden status pickupWindow').lean();
   const byId = new Map(listings.map(item => [String(item._id), item]));
-  for (const row of rows) {
-    const listing = byId.get(row.listingId);
-    if (listing) Object.assign(row, { area: listing.area, expiresAt: listing.expiresAt, listingQuantity: listing.quantity, listingUnit: listing.unit });
-  }
-  return rows;
+  const now = new Date();
+  return rows.map(({ orderStatus, ...row }) => {
+    const item = byId.get(row.listingId);
+    if (!item) return row;
+    let status = item.status;
+    if (status !== 'withdrawn') {
+      if (orderStatus === 'cancelled') status = 'withdrawn';
+      else if (orderStatus === 'collected') status = 'collected';
+      else if (item.expiresAt <= now) status = 'expired';
+      else if (orderStatus === 'approved') status = 'reserved';
+    }
+    if (row.status === 'pending' || row.status === 'approved') {
+      if (status === 'withdrawn') row.status = 'cancelled';
+      if (status === 'expired') row.status = 'expired';
+    }
+    return {
+      ...row, area: item.area, expiresAt: item.expiresAt, listingQuantity: item.quantity, listingUnit: item.unit,
+      listing: {
+        category: item.category, type: item.type, price: item.price, status,
+        imageUrl: item.mediaHidden || status === 'withdrawn' ? null : item.imageUrl,
+        pickupWindow: item.pickupWindow,
+      },
+    };
+  });
+}
+
+function requestLink(id, incoming = false) {
+  return (incoming ? '/incoming' : '/requests') + '#request-' + id;
 }
 
 router.get('/mine', foodRequester, async (req, res) => {
@@ -96,7 +122,7 @@ router.post('/', foodRequester, async (req, res) => {
     try {
       const result = await sql('INSERT INTO requests (listing_id, owner_id, receiver_id, listing_name) VALUES (?, ?, ?, ?)',
         [id, item.ownerId, req.user.id, item.name], connection);
-      await notify(item.ownerId, 'New request for ' + item.name, '/incoming', connection);
+      await notify(item.ownerId, 'New request for ' + item.name, requestLink(result.insertId, true), connection);
       return result.insertId;
     } catch (error) {
       if (error.code === 'ER_DUP_ENTRY') fail(409, 'You already requested this listing.');
@@ -116,17 +142,18 @@ router.post('/:id/approve', listingOwner, async (req, res) => {
     if (request.status !== 'pending') fail(409, 'Only pending requests can be approved.');
     checkAvailable(item);
     try {
-      await sql('INSERT INTO orders (request_id, listing_id, quantity, unit) VALUES (?, ?, ?, ?)',
+      // The unique listing ID in orders is the final guard against double allocation.
+      await sql('INSERT INTO orders (request_id, listing_id, quantity, unit, approved_at) VALUES (?, ?, ?, ?, UTC_TIMESTAMP())',
         [id, request.listing_id, item.quantity, item.unit], connection);
     } catch (error) {
       if (error.code === 'ER_DUP_ENTRY') fail(409, 'This lot is already assigned.');
       throw error;
     }
     await sql("UPDATE requests SET status='approved' WHERE id=?", [id], connection);
-    const rejected = await sql("SELECT receiver_id FROM requests WHERE listing_id=? AND status='pending'", [request.listing_id], connection);
+    const rejected = await sql("SELECT id, receiver_id FROM requests WHERE listing_id=? AND status='pending'", [request.listing_id], connection);
     await sql("UPDATE requests SET status='rejected' WHERE listing_id=? AND status='pending'", [request.listing_id], connection);
-    await notify(request.receiver_id, 'Request approved for ' + request.listing_name, '/requests', connection);
-    for (const other of rejected) await notify(other.receiver_id, 'Another receiver was approved for ' + request.listing_name, '/requests', connection);
+    await notify(request.receiver_id, 'Request approved for ' + request.listing_name, requestLink(id), connection);
+    for (const other of rejected) await notify(other.receiver_id, 'Another receiver was approved for ' + request.listing_name, requestLink(other.id), connection);
     return request.listing_id;
   });
   await syncListing(listingId, 'approved');
@@ -139,7 +166,7 @@ router.post('/:id/reject', listingOwner, async (req, res) => {
     if (request.owner_id !== req.user.id) fail(404, 'Request not found.');
     if (request.status !== 'pending') fail(409, 'Only pending requests can be rejected.');
     await sql("UPDATE requests SET status='rejected' WHERE id=?", [id], connection);
-    await notify(request.receiver_id, 'Request declined for ' + request.listing_name, '/requests', connection);
+    await notify(request.receiver_id, 'Request declined for ' + request.listing_name, requestLink(id), connection);
   });
   res.json({ status: 'rejected' });
 });
@@ -156,8 +183,8 @@ router.post('/:id/collect', async (req, res) => {
       [id], connection);
     if (!order.affectedRows) fail(409, 'This order is no longer active.');
     await sql("UPDATE requests SET status='collected' WHERE id=?", [id], connection);
-    await notify(request.owner_id, 'Collection completed for ' + request.listing_name, '/incoming', connection);
-    await notify(request.receiver_id, 'Collection completed for ' + request.listing_name, '/requests', connection);
+    await notify(request.owner_id, 'Collection completed for ' + request.listing_name, requestLink(id, true), connection);
+    await notify(request.receiver_id, 'Collection completed for ' + request.listing_name, requestLink(id), connection);
     return request.listing_id;
   });
   await syncListing(listingId, 'collected');
@@ -169,6 +196,7 @@ router.get('/pickup/:listingId', async (req, res) => {
   const listing = await Listing.findById(id).select('+pickupAddress');
   if (!listing) fail(404, 'Listing not found.');
   if (listing.ownerId !== req.user.id) {
+    // Exact pickup details require a current approval for this receiver.
     const [order] = await sql(`SELECT o.id FROM orders o JOIN requests r ON r.id=o.request_id
       WHERE o.listing_id=? AND o.status='approved' AND r.status='approved' AND r.receiver_id=?`, [id, req.user.id]);
     if (!order || listing.status === 'withdrawn' || listing.expiresAt <= new Date()) fail(403, 'Pickup details require an active approval.');
