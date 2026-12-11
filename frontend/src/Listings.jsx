@@ -306,7 +306,9 @@ export function Browse({ nearby, setNearby }) {
   const filterButton = useRef(null);
   const [drawerVersion, setDrawerVersion] = useState(0);
   const [recent] = useState(recentListings);
-  const usingNearby = !!nearby && params.get('nearby') === '1';
+  const wantsNearby = params.get('nearby') === '1';
+  const usingNearby = wantsNearby && !!nearby;
+  const needsLocation = wantsNearby && !nearby;
   const query = new URLSearchParams(params);
   const page = Number(params.get('page')) || 1;
   const type = params.get('type');
@@ -322,7 +324,7 @@ export function Browse({ nearby, setNearby }) {
     query.delete('km');
     if (query.get('sort') === 'distance') query.delete('sort');
   }
-  const { data, error, reload } = useResource('/listings?' + query);
+  const { data, error, reload } = useResource(needsLocation ? null : '/listings?' + query);
   const now = useClock();
   const expired = data?.listings.filter(item => Date.parse(item.expiresAt) <= now).length;
   const active = useMemo(() => data?.listings.filter(item => Date.parse(item.expiresAt) > Date.now()), [data, expired]);
@@ -419,7 +421,7 @@ export function Browse({ nearby, setNearby }) {
         <button id="nearby" type="button" className="secondary" aria-pressed={usingNearby} disabled={locating} onClick={useNearby}>{locating ? 'Locating…' : 'Nearby'}</button>
         <button type="button" className="secondary" aria-pressed={!!expiring} onClick={() => update({ expiresWithin: expiring ? '' : '24', sort: expiring ? '' : 'expiry' })}>Expiring soon</button>
       </div>
-      {params.get('nearby') === '1' && !nearby && <p className="muted">Turn on Nearby to restore the distance filter.</p>}
+      {needsLocation && <p className="muted">Turn on Nearby to restore the distance filter.</p>}
       {geoError && <p className="notice error" role="alert">{geoError}</p>}
       <dialog ref={drawer} id="advanced-filters" className="filter-drawer" aria-labelledby="filter-title"
         onClick={event => { if (event.target === event.currentTarget) drawer.current.close(); }}
@@ -432,7 +434,9 @@ export function Browse({ nearby, setNearby }) {
     </section>
     <div className="results-toolbar">
       <div>
-        <p role="status">{active ? active.length + (active.length === 1 ? ' listing' : ' listings') + (page > 1 || data.hasNext ? ' on this page' : ' available') : !error ? 'Loading listings…' : 'Listings unavailable'}</p>
+        <p role="status">{needsLocation ? 'Location needed for nearby results' :
+          active ? active.length + (active.length === 1 ? ' listing' : ' listings') + (page > 1 || data.hasNext ? ' on this page' : ' available') :
+            error ? 'Listings unavailable' : 'Loading listings…'}</p>
       </div>
       <div className="actions">
         <label className="sort-control">Sort <select aria-label="Sort results" value={query.get('sort') || (usingNearby ? 'distance' : 'newest')} onChange={event => update({ sort: event.target.value })}>
@@ -748,6 +752,11 @@ function ListingEditor({ listing, eventId, initialType = 'donation' }) {
     return () => URL.revokeObjectURL(url);
   }, [photo]);
 
+  function replaceCapture(capture) {
+    setPhoto(capture);
+    setCoordinates(null);
+  }
+
   function move(next) {
     setError('');
     setStep(next);
@@ -869,7 +878,7 @@ function ListingEditor({ listing, eventId, initialType = 'donation' }) {
         </details>
       </div>
       <div className="fields editor-step" data-step="1" hidden={step !== 1}>
-        {step === 1 && <Camera preview={photoUrl} setPhoto={setPhoto} existing={listing?.imageUrl} />}
+        {step === 1 && <Camera preview={photoUrl} setPhoto={replaceCapture} existing={listing?.imageUrl} />}
         <div className="fields two">
           <label>Expires at<input name="expiresAt" type="datetime-local" defaultValue={localDate(listing?.expiresAt)} required /></label>
           <label hidden={category !== 'Cooked food'}>Prepared at <small className="muted">Optional</small>
@@ -926,7 +935,7 @@ export function EditListing() {
   const { id } = useParams();
   const { data, error } = useResource('/listings/mine');
   if (!data) return <p role={error ? 'alert' : 'status'}>{error || 'Loading listing…'}</p>;
-  const listing = data.find(item => item.id === id && item.status === 'available');
+  const listing = data.find(item => item.id === id && item.status === 'available' && Date.parse(item.expiresAt) > Date.now());
   return listing ? <ListingEditor key={id} listing={listing} /> : <p role="alert">This listing cannot be edited.</p>;
 }
 
@@ -938,8 +947,14 @@ export function ManageListings() {
   const [failure, setFailure] = useState('');
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState(location.state?.message || '');
+  const now = useClock();
   const selected = params.get('status') || '';
-  const listings = selected ? data?.filter(item => item.status === selected) : data;
+  const listings = data?.map(item => {
+    if (['available', 'reserved'].includes(item.status) && Date.parse(item.expiresAt) <= now) {
+      return { ...item, status: 'expired' };
+    }
+    return item;
+  }).filter(item => !selected || item.status === selected);
 
   async function withdraw(id) {
     setBusy(true);

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { api, formatDate, foodQuantity, owners, position, receivers, roleNames, useClock, useResource, demoMode } from './api';
 import { demoAccounts, resetDemo } from './demo';
@@ -164,8 +164,11 @@ export function Saved() {
   const now = useClock();
   const type = params.get('type') || '';
   const view = params.get('view') || 'grid';
-  const listings = data?.filter(item => !type || item.type === type);
-  const available = listings?.filter(item => item.status === 'available' && Date.parse(item.expiresAt) > now) || [];
+  const listings = useMemo(() => data?.filter(item => !type || item.type === type), [data, type]);
+  const expiredCount = listings?.filter(item => item.status === 'available' && Date.parse(item.expiresAt) <= now).length;
+  // Keep Leaflet markers stable while the countdown ticks.
+  const available = useMemo(() => listings?.filter(item => item.status === 'available' && Date.parse(item.expiresAt) > Date.now()) || [],
+    [listings, expiredCount]);
   function change(key, value) {
     const next = new URLSearchParams(params);
     if (value) next.set(key, value);

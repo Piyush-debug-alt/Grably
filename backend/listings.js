@@ -30,6 +30,10 @@ function publicListing(item) {
   };
 }
 
+function requireFutureExpiry(expiresAt) {
+  if (expiresAt <= new Date()) fail(400, 'Expiry must be in the future.');
+}
+
 function listingFields(input) {
   if (!categories.includes(input.category) || !units.includes(input.unit)) fail(400, 'Choose a category and quantity unit.');
   if (!['donation', 'sale'].includes(input.type)) fail(400, 'Choose donation or sale.');
@@ -39,7 +43,7 @@ function listingFields(input) {
     fail(400, 'Use up to two decimal places.');
   }
   const expiresAt = date(input.expiresAt, 'expiry date and time');
-  if (expiresAt <= new Date()) fail(400, 'Expiry must be in the future.');
+  requireFutureExpiry(expiresAt);
   const diet = input.diet || 'unspecified';
   if (!['unspecified', 'vegetarian', 'vegan', 'non-vegetarian'].includes(diet)) fail(400, 'Choose a valid food type.');
   const preparedAt = input.category === 'Cooked food' && input.preparedAt ? date(input.preparedAt, 'preparation time') : null;
@@ -65,12 +69,22 @@ function photoBuffer(file) {
   // Keep the JPEG data and omit application metadata such as EXIF location.
   const parts = [bytes.subarray(0, 2)];
   let offset = 2;
+  let hasFrame = false;
   while (offset + 4 < bytes.length && bytes[offset] === 0xff) {
     const marker = bytes[offset + 1];
     const length = bytes.readUInt16BE(offset + 2);
     const end = offset + 2 + length;
-    if (length < 2 || end >= bytes.length) break;
+    if (length < 2 || end > bytes.length - 2) break;
+    // Canvas JPEGs have a frame with dimensions before the first scan.
+    if (marker === 0xc0 || marker === 0xc1 || marker === 0xc2) {
+      if (length < 11 || !bytes.readUInt16BE(offset + 5) || !bytes.readUInt16BE(offset + 7)) break;
+      const components = bytes[offset + 9];
+      if (!components || length !== 8 + 3 * components) break;
+      hasFrame = true;
+    }
     if (marker === 0xda) {
+      const components = bytes[offset + 4];
+      if (!hasFrame || !components || length !== 6 + 2 * components || end >= bytes.length - 2) break;
       parts.push(bytes.subarray(offset));
       return Buffer.concat(parts);
     }
@@ -154,7 +168,7 @@ router.get('/', async (req, res) => {
   if (req.query.minPrice || req.query.maxPrice) {
     const min = number(req.query.minPrice || 0, 'minimum price', 0, 100000);
     const max = number(req.query.maxPrice || 100000, 'maximum price', min, 100000);
-    filters.type = 'sale';
+    if (!filters.type) filters.type = 'sale';
     filters.price = { $gte: min, $lte: max };
   }
   if (req.query.q) {
@@ -229,6 +243,7 @@ router.post('/', authenticate, listingOwner, upload, async (req, res) => {
   const photo = await capture(req);
   let listing;
   try {
+    requireFutureExpiry(fields.expiresAt);
     listing = await Listing.create({
       ...fields, ...photo, eventId, ownerId: req.user.id, ownerName: req.user.name,
       donorKind: req.user.role === 'organiser' ? 'event organiser' : req.user.donorKind,
@@ -262,6 +277,7 @@ router.patch('/:id', authenticate, listingOwner, upload, async (req, res) => {
       const [order] = await sql('SELECT id FROM orders WHERE listing_id=?', [id], connection);
       if (order || item.status !== 'available' || item.expiresAt <= new Date()) fail(409, 'This listing can no longer be edited.');
       if (item.eventId && fields.type !== 'donation') fail(400, 'Event leftovers must be donated.');
+      requireFutureExpiry(fields.expiresAt);
       oldKey = item.imageKey;
       item.set({ ...fields, ...photo });
       return item.save();

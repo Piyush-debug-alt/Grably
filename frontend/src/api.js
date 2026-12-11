@@ -50,10 +50,15 @@ export function foodQuantity(value, unit) {
 
 export function position() {
   return new Promise((resolve, reject) => {
+    if (!window.isSecureContext) return reject(new Error('Open Grably on localhost or HTTPS to use your location.'));
     if (!navigator.geolocation) return reject(new Error('Location is unavailable in this browser.'));
     navigator.geolocation.getCurrentPosition(
       ({ coords }) => resolve({ lat: coords.latitude, lng: coords.longitude }),
-      () => reject(new Error('Allow location access and try again.')),
+      error => {
+        if (error.code === 1) return reject(new Error('Allow location access and try again.'));
+        if (error.code === 3) return reject(new Error('Finding your location took too long. Try again.'));
+        reject(new Error('Your location is unavailable. Try again when your device can find it.'));
+      },
       { timeout: 12000, maximumAge: 30000 }
     );
   });
