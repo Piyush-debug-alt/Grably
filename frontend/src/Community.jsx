@@ -1,0 +1,315 @@
+import { useState } from 'react';
+import { Link, useNavigate, useParams } from 'react-router-dom';
+import { api, formatDate, localDate, roleNames, useResource } from './api';
+import { ConfirmButton, useAuth } from './auth';
+import { Icon } from './Icons';
+
+export function Events({ mine = false, joined = false }) {
+  const { data, error, reload } = useResource(mine ? '/events/mine' : joined ? '/events/joined' : '/events');
+  const { user } = useAuth();
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState('');
+  const [search, setSearch] = useState('');
+  const query = search.trim().toLowerCase();
+  const matches = data?.filter(item => [item.name, item.description, item.area, item.organiserName]
+    .some(value => value?.toLowerCase().includes(query)));
+
+  async function cancel(id) {
+    setBusy(true);
+    setFailure('');
+    try {
+      await api('/events/' + id, { method: 'DELETE' });
+      reload();
+    } catch (error) {
+      setFailure(error.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <>
+    <div className="heading">
+      <h1>{mine ? 'My events' : joined ? 'My joined events' : 'Community events'}</h1>
+      {user && <div className="flex flex-wrap gap-3">
+        {joined ? <Link className="button secondary" to="/events">Browse events</Link>
+          : <Link className="button secondary" to="/events/joined">My joined events</Link>}
+        {user.role === 'organiser' && <>
+          <Link className="button secondary" to={mine ? '/events' : '/events/mine'}>{mine ? 'Browse events' : 'Manage events'}</Link>
+          <Link className="button" to="/events/new">Create event</Link>
+        </>}
+      </div>}
+    </div>
+    {!mine && !joined && <label className="event-search">Search events<input value={search} onChange={event => setSearch(event.target.value)} placeholder="Event, organiser or area" maxLength="100" /></label>}
+    {(error || failure) && <p className="notice error" role="alert">{error || failure}</p>}
+    {!data && !error && <p role="status">Loading events…</p>}
+    {data?.length === 0 && <p className="panel">{mine ? <>You haven’t organised any events. <Link to="/events/new">Create your first event</Link></>
+      : joined ? <>You haven’t joined any events. <Link to="/events">Browse upcoming events</Link></> : 'No upcoming events.'}</p>}
+    {data?.length > 0 && matches.length === 0 && <p className="panel">No events match your search.</p>}
+    {matches && <div className="cards">
+      {matches.map(item => <article className="panel event-card" key={item.id}>
+        <h2>{item.cancelled ? item.name : <Link to={'/events/' + item.id}>{item.name}</Link>}</h2>
+        <p className="event-date with-icon"><Icon name="calendar" size={16} /> {item.area} · {formatDate(item.startsAt)}</p>
+        <p className="muted">Organised by {item.organiserName || 'a community organiser'}</p>
+        <p>{item.description}</p>
+        <p className="event-capacity">{item.cancelled ? 'Cancelled' : item.remainingSeats ? item.remainingSeats + ' of ' + item.maxSeats + ' seats available' : 'Full'}</p>
+        {item.joined && !item.cancelled && <p className="badge">Joined</p>}
+        {mine && <p>{item.joinedCount} joined</p>}
+        {mine && !item.cancelled && <div className="flex flex-wrap gap-3">
+          {Date.parse(item.startsAt) > Date.now() && <>
+            <Link className="button secondary" to={'/events/' + item.id + '/edit'}>Edit</Link>
+            <ConfirmButton destructive disabled={busy} prompt="Cancel this event?" onConfirm={() => cancel(item.id)}>Cancel event</ConfirmButton>
+          </>}
+          {Date.parse(item.endsAt) <= Date.now() && <Link className="button" to={'/listings/new?event=' + item.id}>Donate leftovers</Link>}
+        </div>}
+      </article>)}
+    </div>}
+  </>;
+}
+
+export function EventDetails() {
+  const { id } = useParams();
+  const { data: event, error, reload } = useResource('/events/' + id);
+  const { user } = useAuth();
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState('');
+  const [joinedId, setJoinedId] = useState(null);
+
+  async function join() {
+    setBusy(true);
+    setFailure('');
+    try {
+      await api('/events/' + id + '/join', { method: 'POST' });
+      setJoinedId(id);
+      reload();
+    } catch (error) {
+      setFailure(error.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (!event) return <p role={error ? 'alert' : 'status'}>{error || 'Loading event…'}</p>;
+  const accepting = !event.cancelled && Date.parse(event.startsAt) > Date.now() && event.remainingSeats > 0;
+  return <section className="panel event-detail">
+    <Link className="back-link" to="/events">Back to events</Link>
+    <div className="event-detail-grid">
+      <div>
+        <h1>{event.name}</h1>
+        <p className="muted">Organised by {event.organiserName || 'a community organiser'}</p>
+        <p>{event.description}</p>
+      </div>
+      <dl className="event-facts">
+        <div><dt>Area</dt><dd>{event.area}</dd></div>
+        <div><dt>When</dt><dd>{formatDate(event.startsAt)} to {formatDate(event.endsAt)}</dd></div>
+        <div><dt>Seats</dt><dd>{event.cancelled ? 'Cancelled' : event.remainingSeats + ' of ' + event.maxSeats + ' seats available'}</dd></div>
+      </dl>
+    </div>
+    {failure && <p className="notice error" role="alert">{failure}</p>}
+    {event.joined || joinedId === id ? <p className="notice" role="status">You’ve joined this event. <Link to="/events/joined">My joined events</Link></p>
+      : accepting && (user
+        ? user.id !== event.organiserId && <button disabled={busy} onClick={join}>{busy ? 'Joining…' : 'Join event'}</button>
+        : <Link className="button" to="/login" state={{ from: '/events/' + id }}>Sign in to join</Link>)}
+    {user?.id === event.organiserId && !event.cancelled && Date.parse(event.endsAt) <= Date.now() &&
+      <Link className="button" to={'/listings/new?event=' + event.id}>Donate leftovers</Link>}
+  </section>;
+}
+
+function EventForm({ item }) {
+  const navigate = useNavigate();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  async function save(event) {
+    event.preventDefault();
+    const input = Object.fromEntries(new FormData(event.currentTarget));
+    setError('');
+    setBusy(true);
+    try {
+      input.startsAt = new Date(input.startsAt).toISOString();
+      input.endsAt = new Date(input.endsAt).toISOString();
+      const result = await api('/events' + (item ? '/' + item.id : ''), { method: item ? 'PATCH' : 'POST', body: input });
+      navigate('/events/' + result.id);
+    } catch (failure) {
+      setError(failure.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <section className="panel narrow">
+    <Link className="back-link" to="/events/mine">Back to My Events</Link>
+    <h1>{item ? 'Edit event' : 'Create event'}</h1>
+    <form className="fields" onSubmit={save}>
+      <label>Event name<input name="name" maxLength="100" required defaultValue={item?.name} /></label>
+      <label>Description<textarea name="description" maxLength="1000" required defaultValue={item?.description} rows="3" /></label>
+      <label>Approximate location<input name="area" maxLength="100" required defaultValue={item?.area} /></label>
+      <div className="fields two event-times">
+        <label>Starts at<input name="startsAt" type="datetime-local" required defaultValue={localDate(item?.startsAt)} /></label>
+        <label>Ends at<input name="endsAt" type="datetime-local" required defaultValue={localDate(item?.endsAt)} /></label>
+      </div>
+      <label>Maximum seats<input name="maxSeats" type="number" min="1" max="10000" required defaultValue={item?.maxSeats} /></label>
+      {error && <p className="notice error" role="alert">{error}</p>}
+      <button disabled={busy}>{busy ? 'Saving…' : 'Save event'}</button>
+    </form>
+  </section>;
+}
+
+function EditEvent() {
+  const { id } = useParams();
+  const { data, error } = useResource('/events/mine');
+  if (!data) return <p role={error ? 'alert' : 'status'}>{error || 'Loading event…'}</p>;
+  const item = data.find(event => event.id === id && !event.cancelled && Date.parse(event.startsAt) > Date.now());
+  return item ? <EventForm item={item} key={id} /> : <p role="alert">This event cannot be edited.</p>;
+}
+
+export function EventEditor({ edit = false }) {
+  return edit ? <EditEvent /> : <EventForm />;
+}
+
+function Stats({ data }) {
+  const figures = [
+    ['Total listings', data.totalListings], ['Donations', data.donations],
+    ['Sale listings', data.sales], ['Food collections', data.completedCollections],
+    ['Events', data.totalEvents],
+  ];
+  return <>
+    <div className="cards stats">
+      {figures.map(([label, value]) => <div className="panel" key={label}>{label}<strong>{value}</strong></div>)}
+    </div>
+    <section className="panel">
+      <h2>Food collected by unit</h2>
+      {data.quantities.length ? <ul>{data.quantities.map(item => <li key={item.unit}>{item.quantity} {item.unit}</li>)}</ul>
+        : <p>No collections yet.</p>}
+    </section>
+  </>;
+}
+
+export function Impact() {
+  const { data, error } = useResource('/impact');
+  return <><h1>Food-sharing impact</h1>{data ? <Stats data={data} /> : <p role={error ? 'alert' : 'status'}>{error || 'Loading impact…'}</p>}</>;
+}
+
+function AdminStats({ data }) {
+  const groups = [
+    ['Platform activity', [['Total users', data.totalUsers], ['Active listings', data.activeListings], ['Total listings', data.totalListings], ['Completed collections', data.completedCollections]]],
+    ['Food sharing', [['Donation listings', data.donations], ['Sale listings', data.sales]]],
+    ['Moderation', [['Reported listings', data.reportedListings], ['Open reports', data.openReports]]],
+    ['Events', [['Total events', data.totalEvents], ['Upcoming events', data.upcomingEvents]]],
+  ];
+  return <div className="admin-metrics">
+    {groups.map(([group, facts]) => <section key={group} className="admin-stat-group">
+      <h2>{group}</h2>
+      <dl>{facts.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
+      {group === 'Food sharing' && <div className="admin-quantities">
+        <h3>Food collected by unit</h3>
+        {data.quantities.length ? <ul className="quantity-list">{data.quantities.map(item => <li key={item.unit}>{item.quantity} {item.unit}</li>)}</ul> : <p>No collections yet.</p>}
+      </div>}
+    </section>)}
+  </div>;
+}
+
+export function Admin() {
+  const users = useResource('/admin/users');
+  const listings = useResource('/admin/listings');
+  const stats = useResource('/admin/stats');
+  const reports = useResource('/account/reports');
+  const events = useResource('/events');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [message, setMessage] = useState('');
+  const [reportStatus, setReportStatus] = useState('open');
+  const visibleReports = reports.data?.filter(item => !reportStatus || item.status === reportStatus);
+
+  async function disable(id) {
+    setBusy(true);
+    setError('');
+    setMessage('');
+    try {
+      await api('/admin/listings/' + id, { method: 'DELETE' });
+      setMessage('Listing disabled and photo removed.');
+    } catch (failure) {
+      setError(failure.message);
+    } finally {
+      listings.reload();
+      reports.reload();
+      setBusy(false);
+    }
+  }
+
+  async function moderate(id, action) {
+    setBusy(true);
+    setError('');
+    setMessage('');
+    try {
+      await api('/account/reports/' + id, { method: 'PATCH', body: { action } });
+      setMessage(action === 'remove' ? 'Listing removed.' : 'Report dismissed.');
+    } catch (failure) {
+      setError(failure.message);
+    } finally {
+      reports.reload();
+      listings.reload();
+      setBusy(false);
+    }
+  }
+
+  const failure = error || users.error || listings.error || stats.error || reports.error;
+  return <>
+    <div><h1>Admin dashboard</h1><p className="muted">Review reports, moderate listings and monitor platform activity.</p></div>
+    {failure && <p className="notice error" role="alert">{failure}</p>}
+    {message && <p className="notice" role="status">{message}</p>}
+    {stats.data && <AdminStats data={stats.data} />}
+    {!(users.data && listings.data && stats.data && reports.data) && !failure && <p role="status">Loading administration…</p>}
+    <section id="moderation" className="admin-section"><div className="admin-toolbar"><h2>Listing reports</h2>
+      <label className="status-filter">Report status<select value={reportStatus} onChange={event => setReportStatus(event.target.value)}>
+        <option value="open">Open</option><option value="">All reports</option><option value="dismissed">Dismissed</option><option value="removed">Removed</option>
+      </select></label></div>
+      {!reports.data && <p role={reports.error ? 'alert' : 'status'}>{reports.error || 'Loading reports…'}</p>}
+      {visibleReports?.length === 0 && <p>No reports match this status.</p>}
+      {visibleReports?.map(item => {
+        const listing = listings.data?.find(value => value.id === item.listingId);
+        return <article key={item.id} className="report-row">
+          <div>
+            <strong>{item.listingName || 'Listing ' + item.listingId}</strong>
+            <p>{item.reason} · {item.status} · {formatDate(item.createdAt)}</p>
+            <small className="record-reference">Report #{item.id} · Listing {item.listingId}</small>
+            {item.notes && <p>{item.notes}</p>}
+            {item.status === 'open' && listing && <details className="report-preview">
+              <summary>Review listing</summary>
+              <p>{listing.description}</p>
+              {listing.imageUrl && listing.status !== 'withdrawn' && <img loading="lazy" src={listing.imageUrl} alt={listing.name} />}
+            </details>}
+          </div>
+          {item.status === 'open' && <div className="actions report-actions">
+            <button className="secondary" disabled={busy} onClick={() => moderate(item.id, 'dismiss')}>Dismiss</button>
+            <ConfirmButton destructive disabled={busy} prompt="Remove the listing and its photo?" onConfirm={() => moderate(item.id, 'remove')}>Remove listing</ConfirmButton>
+          </div>}
+        </article>;
+      })}
+    </section>
+    <section id="users" className="admin-section"><h2>Users</h2>
+      {!users.data && <p role={users.error ? 'alert' : 'status'}>{users.error || 'Loading users…'}</p>}
+      {users.data && <div className="table-wrap">
+      <table><thead><tr><th>Name</th><th>Email</th><th>Role</th></tr></thead>
+        <tbody>{users.data.map(user => <tr key={user.id}><td>{user.name}</td><td>{user.email}</td><td>{roleNames[user.role]}</td></tr>)}</tbody>
+      </table>
+    </div>}</section>
+    {listings.data && <section className="panel"><h2>Listings</h2>
+      {!listings.data.length && <p>No listings yet.</p>}
+      {listings.data.map(item => <article key={item.id} className="record">
+        <div>{item.status === 'available' ? <Link to={'/listings/' + item.id}>{item.name}</Link> : <strong>{item.name}</strong>}
+          <p>{item.ownerName} · {item.status}</p></div>
+        {(!item.mediaHidden || item.mediaRemovalPending) && <ConfirmButton destructive disabled={busy}
+          prompt={item.mediaRemovalPending ? 'Retry removing the photo?' : 'Disable this listing and remove its photo?'} onConfirm={() => disable(item.id)}>
+          {item.mediaRemovalPending ? 'Retry media removal' : 'Disable and remove photo'}
+        </ConfirmButton>}
+      </article>)}
+    </section>}
+    <section className="panel"><h2>Upcoming events</h2>
+      {!events.data && <p role={events.error ? 'alert' : 'status'}>{events.error || 'Loading events…'}</p>}
+      {events.data?.length === 0 && <p>No upcoming events.</p>}
+      {events.data?.map(event => <div className="record" key={event.id}>
+        <Link to={'/events/' + event.id}>{event.name}</Link><span>{event.area} · {formatDate(event.startsAt)}</span>
+      </div>)}
+    </section>
+  </>;
+}

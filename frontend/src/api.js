@@ -1,0 +1,105 @@
+export const categories = ['Cooked food', 'Groceries', 'Produce', 'Bakery', 'Other'];
+export const units = ['kg', 'L', 'servings', 'items'];
+export const roleNames = { donor: 'Donor / Seller', receiver: 'Receiver / Buyer', ngo: 'NGO', organiser: 'Event organiser', admin: 'Administrator' };
+export const owners = ['donor', 'receiver', 'organiser'];
+export const receivers = ['donor', 'receiver', 'ngo'];
+
+export async function api(path, options = {}) {
+  return demoMode ? demoApi(path, options) : connectedApi(path, options);
+}
+
+async function connectedApi(path, options) {
+  const init = { method: options.method || 'GET', signal: options.signal, credentials: 'same-origin' };
+  if (options.body instanceof FormData) init.body = options.body;
+  else if (options.body !== undefined) {
+    init.headers = { 'Content-Type': 'application/json' };
+    init.body = JSON.stringify(options.body);
+  }
+  const response = await fetch('/api' + path, init).catch(error => {
+    if (error.name === 'AbortError') throw error;
+    throw new Error('The Grably server could not be reached.');
+  });
+  if (response.status === 204) return null;
+  const data = await response.json().catch(() => null);
+  if (!response.ok || !data) {
+    const error = new Error(data?.message || 'Cannot connect to the Grably backend. Check that the Express server is running.');
+    error.status = response.status;
+    throw error;
+  }
+  return data;
+}
+
+export function localDate(value) {
+  if (!value) return '';
+  const date = new Date(value);
+  return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+}
+
+export function formatDate(value) {
+  return new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value));
+}
+
+export function money(value) {
+  return new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', minimumFractionDigits: Number.isInteger(Number(value)) ? 0 : 2, maximumFractionDigits: 2 }).format(value);
+}
+
+export function foodQuantity(value, unit) {
+  const singular = { items: 'item', servings: 'serving' };
+  return Number(value).toLocaleString('en-IN', { maximumFractionDigits: 2 }) + ' ' + (Number(value) === 1 ? singular[unit] || unit : unit);
+}
+
+export function position() {
+  return new Promise((resolve, reject) => {
+    if (!navigator.geolocation) return reject(new Error('Location is unavailable in this browser.'));
+    navigator.geolocation.getCurrentPosition(
+      ({ coords }) => resolve({ lat: coords.latitude, lng: coords.longitude }),
+      () => reject(new Error('Allow location access and try again.')),
+      { timeout: 12000, maximumAge: 30000 }
+    );
+  });
+}
+export function useResource(path) {
+  const [result, setResult] = useState({ path: null, data: null, error: '' });
+  const [version, setVersion] = useState(0);
+  useEffect(() => {
+    if (!path) return;
+    const controller = new AbortController();
+    api(path, { signal: controller.signal })
+      .then(data => {
+        if (!controller.signal.aborted) setResult({ path, data, error: '' });
+      })
+      .catch(error => {
+        if (!controller.signal.aborted) setResult({ path, data: null, error: error.message });
+      });
+    return () => controller.abort();
+  }, [path, version]);
+  useEffect(() => {
+    if (!demoMode || !path) return;
+    function refresh() { setVersion(value => value + 1); }
+    window.addEventListener('grably-demo-update', refresh);
+    window.addEventListener('storage', refresh);
+    return () => {
+      window.removeEventListener('grably-demo-update', refresh);
+      window.removeEventListener('storage', refresh);
+    };
+  }, [path]);
+  return {
+    data: result.path === path ? result.data : null,
+    error: result.path === path ? result.error : '',
+    reload: () => setVersion(value => value + 1),
+  };
+}
+
+export function useClock() {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  return now;
+}
+import { useEffect, useState } from 'react';
+import { demoApi } from './demo';
+
+export const demoMode = import.meta.env.VITE_GRABLY_MODE !== 'connected';
+

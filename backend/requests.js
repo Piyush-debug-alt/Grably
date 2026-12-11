@@ -1,0 +1,248 @@
+const express = require('express');
+const cron = require('node-cron');
+const { Listing, Message } = require('./models');
+const { sql, transaction, lockListing, cache, notify } = require('./database');
+const { authenticate, listingOwner, foodRequester } = require('./auth');
+const { invalidate } = require('./listings');
+const { fail, mongoId, sqlId } = require('./validation');
+
+const router = express.Router();
+router.use(authenticate);
+
+function checkAvailable(item) {
+  if (!item || item.status !== 'available' || item.expiresAt <= new Date()) {
+    fail(409, 'This listing is no longer available.');
+  }
+}
+
+async function requestById(id, connection) {
+  const [request] = await sql('SELECT * FROM requests WHERE id=?', [id], connection);
+  if (!request) fail(404, 'Request not found.');
+  return request;
+}
+
+async function forRequest(id, work) {
+  const request = await requestById(id);
+  return transaction(async connection => {
+    await lockListing(connection, request.listing_id);
+    const current = await requestById(id, connection);
+    return work(current, connection);
+  });
+}
+
+async function syncListing(id, orderStatus) {
+  const states = {
+    approved: { next: 'reserved', from: ['available'] },
+    collected: { next: 'collected', from: ['available', 'reserved', 'expired'] },
+    expired: { next: 'expired', from: ['available', 'reserved'] },
+    cancelled: { next: 'withdrawn', from: ['available', 'reserved', 'expired'] },
+  };
+  const state = states[orderStatus];
+  // MySQL commits first. A later expiry pass retries any MongoDB update.
+  await Listing.updateOne({ _id: id, status: { $in: state.from } }, { $set: { status: state.next } })
+    .catch(() => console.warn('Listing status will be reconciled on the next expiry pass.'));
+  await invalidate(id);
+  if (orderStatus !== 'approved') await cache(client => client.del('grably:listing:expiry:' + id));
+}
+
+const requestColumns = `SELECT r.id, r.listing_id AS listingId, r.listing_name AS listingName,
+  r.status, r.created_at AS createdAt, owner.name AS ownerName, receiver.name AS receiverName,
+  o.id AS orderId, o.collected_at AS collectedAt, o.quantity, o.unit
+  FROM requests r JOIN users owner ON owner.id=r.owner_id JOIN users receiver ON receiver.id=r.receiver_id
+  LEFT JOIN orders o ON o.request_id=r.id`;
+
+async function requestList(field, id) {
+  const rows = await sql(requestColumns + ' WHERE ' + field + '=? ORDER BY r.created_at DESC', [id]);
+  const listings = await Listing.find({ _id: { $in: rows.map(item => item.listingId) }, status: { $ne: 'withdrawn' } })
+    .select('area quantity unit expiresAt').lean();
+  const byId = new Map(listings.map(item => [String(item._id), item]));
+  for (const row of rows) {
+    const listing = byId.get(row.listingId);
+    if (listing) Object.assign(row, { area: listing.area, expiresAt: listing.expiresAt, listingQuantity: listing.quantity, listingUnit: listing.unit });
+  }
+  return rows;
+}
+
+router.get('/mine', foodRequester, async (req, res) => {
+  res.json(await requestList('r.receiver_id', req.user.id));
+});
+
+router.get('/incoming', listingOwner, async (req, res) => {
+  res.json(await requestList('r.owner_id', req.user.id));
+});
+
+router.get('/messages/recent', async (req, res) => {
+  const id = req.user.id;
+  const rows = await sql('SELECT id, listing_name FROM requests WHERE owner_id=? OR receiver_id=?', [id, id]);
+  const names = new Map(rows.map(row => [row.id, row.listing_name]));
+  const messages = await Message.find({
+    requestId: { $in: rows.map(row => row.id) }, $or: [{ senderId: id }, { receiverId: id }],
+  }).sort({ createdAt: -1 }).limit(5).select('requestId senderId text createdAt').lean();
+  res.json(messages.map(message => ({
+    id: String(message._id), requestId: message.requestId, name: names.get(message.requestId),
+    text: message.text, sent: message.senderId === id, createdAt: message.createdAt,
+  })));
+});
+
+router.post('/', foodRequester, async (req, res) => {
+  const id = mongoId(req.body?.listingId);
+  const requestId = await transaction(async connection => {
+    await lockListing(connection, id);
+    const item = await Listing.findById(id);
+    checkAvailable(item);
+    const [order] = await sql('SELECT id FROM orders WHERE listing_id=?', [id], connection);
+    if (order) fail(409, 'This lot is already assigned.');
+    if (item.ownerId === req.user.id) fail(400, 'You cannot request your own listing.');
+    try {
+      const result = await sql('INSERT INTO requests (listing_id, owner_id, receiver_id, listing_name) VALUES (?, ?, ?, ?)',
+        [id, item.ownerId, req.user.id, item.name], connection);
+      await notify(item.ownerId, 'New request for ' + item.name, '/incoming', connection);
+      return result.insertId;
+    } catch (error) {
+      if (error.code === 'ER_DUP_ENTRY') fail(409, 'You already requested this listing.');
+      throw error;
+    }
+  });
+  res.status(201).json({ id: requestId, status: 'pending' });
+});
+
+router.post('/:id/approve', listingOwner, async (req, res) => {
+  const id = sqlId(req.params.id);
+  const listingId = await forRequest(id, async (request, connection) => {
+    if (request.owner_id !== req.user.id) fail(404, 'Request not found.');
+    const item = await Listing.findById(request.listing_id);
+    if (!item || item.expiresAt <= new Date() || item.status === 'withdrawn') fail(409, 'This listing is no longer available.');
+    if (request.status === 'approved') return request.listing_id;
+    if (request.status !== 'pending') fail(409, 'Only pending requests can be approved.');
+    checkAvailable(item);
+    try {
+      await sql('INSERT INTO orders (request_id, listing_id, quantity, unit) VALUES (?, ?, ?, ?)',
+        [id, request.listing_id, item.quantity, item.unit], connection);
+    } catch (error) {
+      if (error.code === 'ER_DUP_ENTRY') fail(409, 'This lot is already assigned.');
+      throw error;
+    }
+    await sql("UPDATE requests SET status='approved' WHERE id=?", [id], connection);
+    const rejected = await sql("SELECT receiver_id FROM requests WHERE listing_id=? AND status='pending'", [request.listing_id], connection);
+    await sql("UPDATE requests SET status='rejected' WHERE listing_id=? AND status='pending'", [request.listing_id], connection);
+    await notify(request.receiver_id, 'Request approved for ' + request.listing_name, '/requests', connection);
+    for (const other of rejected) await notify(other.receiver_id, 'Another receiver was approved for ' + request.listing_name, '/requests', connection);
+    return request.listing_id;
+  });
+  await syncListing(listingId, 'approved');
+  res.json({ status: 'approved' });
+});
+
+router.post('/:id/reject', listingOwner, async (req, res) => {
+  const id = sqlId(req.params.id);
+  await forRequest(id, async (request, connection) => {
+    if (request.owner_id !== req.user.id) fail(404, 'Request not found.');
+    if (request.status !== 'pending') fail(409, 'Only pending requests can be rejected.');
+    await sql("UPDATE requests SET status='rejected' WHERE id=?", [id], connection);
+    await notify(request.receiver_id, 'Request declined for ' + request.listing_name, '/requests', connection);
+  });
+  res.json({ status: 'rejected' });
+});
+
+router.post('/:id/collect', async (req, res) => {
+  const id = sqlId(req.params.id);
+  const listingId = await forRequest(id, async (request, connection) => {
+    if (![request.owner_id, request.receiver_id].includes(req.user.id)) fail(404, 'Request not found.');
+    if (request.status === 'collected') return request.listing_id;
+    if (request.status !== 'approved') fail(409, 'This request has no active approval.');
+    const item = await Listing.findById(request.listing_id);
+    if (!item || item.status === 'withdrawn' || item.expiresAt <= new Date()) fail(409, 'Expired or withdrawn food cannot be collected.');
+    const order = await sql("UPDATE orders SET status='collected', collected_at=UTC_TIMESTAMP() WHERE request_id=? AND status='approved'",
+      [id], connection);
+    if (!order.affectedRows) fail(409, 'This order is no longer active.');
+    await sql("UPDATE requests SET status='collected' WHERE id=?", [id], connection);
+    await notify(request.owner_id, 'Collection completed for ' + request.listing_name, '/incoming', connection);
+    await notify(request.receiver_id, 'Collection completed for ' + request.listing_name, '/requests', connection);
+    return request.listing_id;
+  });
+  await syncListing(listingId, 'collected');
+  res.json({ status: 'collected' });
+});
+
+router.get('/pickup/:listingId', async (req, res) => {
+  const id = mongoId(req.params.listingId);
+  const listing = await Listing.findById(id).select('+pickupAddress');
+  if (!listing) fail(404, 'Listing not found.');
+  if (listing.ownerId !== req.user.id) {
+    const [order] = await sql(`SELECT o.id FROM orders o JOIN requests r ON r.id=o.request_id
+      WHERE o.listing_id=? AND o.status='approved' AND r.status='approved' AND r.receiver_id=?`, [id, req.user.id]);
+    if (!order || listing.status === 'withdrawn' || listing.expiresAt <= new Date()) fail(403, 'Pickup details require an active approval.');
+  }
+  res.json({ pickupAddress: listing.pickupAddress });
+});
+
+async function requestParticipant(id, userId) {
+  const request = await requestById(sqlId(id));
+  if (request.owner_id !== userId && request.receiver_id !== userId) fail(403, 'This chat belongs to the request participants.');
+  return request;
+}
+
+async function expireListings() {
+  const open = await sql("SELECT DISTINCT listing_id FROM requests WHERE status IN ('pending','approved')");
+  const withdrawn = await Listing.find({ _id: { $in: open.map(item => item.listing_id) }, status: 'withdrawn' }).select('_id');
+  for (const item of withdrawn) {
+    await transaction(async connection => {
+      await lockListing(connection, item.id);
+      await sql("UPDATE orders SET status='cancelled' WHERE listing_id=? AND status='approved'", [item.id], connection);
+      await sql("UPDATE requests SET status='cancelled' WHERE listing_id=? AND status IN ('pending','approved')", [item.id], connection);
+    });
+  }
+  const due = await Listing.find({ status: { $in: ['available', 'reserved'] }, expiresAt: { $lte: new Date() } }).select('_id');
+  for (const item of due) {
+    const id = item.id;
+    const status = await transaction(async connection => {
+      await lockListing(connection, id);
+      const current = await Listing.findById(id);
+      if (!current || current.expiresAt > new Date() || !['available', 'reserved'].includes(current.status)) return null;
+      const [order] = await sql('SELECT status FROM orders WHERE listing_id=?', [id], connection);
+      if (order?.status === 'collected') return 'collected';
+      const link = '/listings/manage?expired=' + id;
+      const [already] = await sql('SELECT id FROM notifications WHERE user_id=? AND link=? LIMIT 1', [current.ownerId, link], connection);
+      if (!already) await notify(current.ownerId, 'Your listing expired: ' + current.name, link, connection);
+      const interested = await sql("SELECT receiver_id FROM requests WHERE listing_id=? AND status IN ('pending','approved')", [id], connection);
+      for (const receiver of interested) await notify(receiver.receiver_id, 'Listing expired: ' + current.name, '/requests', connection);
+      if (!already) {
+        const saved = await sql('SELECT user_id FROM saved_listings WHERE listing_id=?', [id], connection);
+        for (const user of saved) {
+          if (user.user_id !== current.ownerId && !interested.some(receiver => receiver.receiver_id === user.user_id)) {
+            await notify(user.user_id, 'Saved listing expired: ' + current.name, '/saved', connection);
+          }
+        }
+      }
+      await sql("UPDATE orders SET status='expired' WHERE listing_id=? AND status='approved'", [id], connection);
+      await sql("UPDATE requests SET status='expired' WHERE listing_id=? AND status IN ('pending','approved')", [id], connection);
+      return order?.status === 'cancelled' ? 'cancelled' : 'expired';
+    });
+    if (status) await syncListing(id, status);
+  }
+  const orders = await sql('SELECT listing_id, status FROM orders');
+  for (const order of orders) {
+    const [item] = await Listing.find({ _id: order.listing_id }).select('status').lean();
+    const expected = { approved: 'reserved', cancelled: 'withdrawn' }[order.status] || order.status;
+    if (item && item.status !== expected && item.status !== 'withdrawn') {
+      await syncListing(order.listing_id, order.status);
+    }
+  }
+}
+
+function scheduleExpiry() {
+  let running = false;
+  cron.schedule('* * * * *', async () => {
+    if (running) return;
+    running = true;
+    try {
+      await expireListings();
+    } catch {
+      console.warn('Expiry check will retry in one minute.');
+    } finally {
+      running = false;
+    }
+  });
+}
+
+module.exports = { router, requestParticipant, expireListings, scheduleExpiry };

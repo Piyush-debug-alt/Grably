@@ -1,0 +1,424 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { spawn } = require('node:child_process');
+const { once } = require('node:events');
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const os = require('node:os');
+const mongoose = require('mongoose');
+const mysql = require('mysql2/promise');
+const bcrypt = require('bcrypt');
+const { createClient } = require('redis');
+const { io } = require('socket.io-client');
+
+const jpeg = Buffer.from('/9j/4AAQSkZJRgABAQEAYABgAAD/2wBDAAMCAgMCAgMDAwMEAwMEBQgFBQQEBQoHBwYIDAoMDAsKCwsNDhIQDQ4RDgsLEBYQERMUFRUVDA8XGBYUGBIUFRT/2wBDAQMEBAUEBQkFBQkUDQsNFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBT/wAARCAAIAAgDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwD8qqKKKAP/2Q==', 'base64');
+const password = 'grably-test-account';
+const mysqlSettings = {
+  host: process.env.MYSQL_HOST || '127.0.0.1',
+  port: Number(process.env.MYSQL_PORT || 3306),
+  user: process.env.MYSQL_USER || 'root',
+  password: process.env.MYSQL_PASSWORD,
+  database: process.env.MYSQL_DATABASE,
+};
+
+function startServer(media, adminEmail) {
+  const child = spawn(process.execPath, ['server.js'], {
+    cwd: __dirname,
+    env: {
+      ...process.env, PORT: '0', HOST: '127.0.0.1', MEDIA_DRIVER: 'local', MEDIA_DIR: media,
+      JWT_SECRET: 'integration-fixture-session-key-00001',
+      LOCATION_SECRET: 'integration-fixture-location-key-00002',
+      COOKIE_SECURE: 'false', TRUST_PROXY: 'false', PUBLIC_ORIGIN: 'http://127.0.0.1:5173',
+      ADMIN_EMAIL: adminEmail, ADMIN_PASSWORD: password,
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const ready = new Promise((resolve, reject) => {
+    let output = '';
+    const timer = setTimeout(() => reject(new Error('Startup timed out. ' + output)), 15000);
+    for (const stream of [child.stdout, child.stderr]) {
+      stream.on('data', data => {
+        output += data.toString();
+        const port = output.match(/Grably listening on port (\d+)/);
+        if (port) {
+          clearTimeout(timer);
+          resolve('http://127.0.0.1:' + port[1]);
+        }
+      });
+    }
+    child.on('exit', () => { clearTimeout(timer); reject(new Error('Backend stopped. ' + output)); });
+    child.on('error', error => { clearTimeout(timer); reject(error); });
+  });
+  return { child, ready };
+}
+
+async function stopServer(server) {
+  if (!server || server.child.exitCode !== null || server.child.signalCode !== null) return;
+  const exited = once(server.child, 'exit');
+  server.child.kill();
+  await exited;
+}
+
+function photoForm(fields, image = jpeg) {
+  const form = new FormData();
+  for (const [key, value] of Object.entries(fields)) form.set(key, value);
+  if (image) form.set('photo', new Blob([image], { type: 'image/jpeg' }), 'camera.jpg');
+  return form;
+}
+
+test('Grably with MySQL and MongoDB', { timeout: 90000 }, async t => {
+  assert.match(process.env.MYSQL_DATABASE || '', /_test$/, 'Use a dedicated MySQL database ending in _test.');
+  assert.match(process.env.MONGO_URI || '', /\/[^/?]+_test(?:\?|$)/, 'Use a dedicated MongoDB database ending in _test.');
+  const scratch = await fs.mkdtemp(path.join(os.tmpdir(), 'grably-integration-'));
+  let server;
+  let mysqlConnection;
+  let redis;
+  let base;
+  const sockets = [];
+  const prefix = 'test-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8);
+  const adminEmail = prefix + '-admin@example.test';
+
+  async function call(route, code, { method = 'GET', cookie, body, headers = {} } = {}) {
+    const requestHeaders = { ...headers };
+    if (cookie) requestHeaders.Cookie = cookie;
+    if (body !== undefined && !(body instanceof FormData)) {
+      requestHeaders['Content-Type'] = 'application/json';
+      body = JSON.stringify(body);
+    }
+    const response = await fetch(base + '/api' + route, { method, headers: requestHeaders, body });
+    const raw = await response.text();
+    if (code !== undefined) assert.equal(response.status, code, route + ' ' + raw);
+    return { status: response.status, data: raw ? JSON.parse(raw) : null, headers: response.headers };
+  }
+
+  async function register(name, role, options = {}) {
+    const email = prefix + '-' + name + '@example.test';
+    const result = await call('/auth/register', 201, {
+      method: 'POST', body: { name, email, password, role, ...options },
+    });
+    assert.match(result.headers.get('set-cookie'), /HttpOnly/i);
+    return { ...result.data, cookie: result.headers.get('set-cookie').split(';')[0] };
+  }
+
+  function formFields(overrides = {}) {
+    return {
+      name: prefix + ' rice', description: 'Cooked rice', category: 'Cooked food', quantity: 3,
+      unit: 'servings', type: 'donation', area: 'Sector 17', pickupAddress: 'Private fixture address',
+      expiresAt: new Date(Date.now() + 3600000).toISOString(), lat: 30.71801, lng: 76.77411,
+      ...overrides,
+    };
+  }
+
+  function socket(cookie) {
+    const client = io(base, {
+      autoConnect: false, reconnection: false, transports: ['websocket'],
+      extraHeaders: cookie ? { Cookie: cookie } : {},
+    });
+    sockets.push(client);
+    return client;
+  }
+
+  async function connectSocket(client, expected = 'connect') {
+    const result = once(client, expected, { signal: AbortSignal.timeout(5000) });
+    client.connect();
+    return (await result)[0];
+  }
+
+  try {
+    server = startServer(scratch, adminEmail);
+    base = await server.ready;
+    mysqlConnection = await mysql.createConnection(mysqlSettings);
+    await mongoose.connect(process.env.MONGO_URI);
+    const { Listing, Event, Message } = require('./models');
+    let donor, receiver, ngo, organiser, admin, lot, request, expired, removedRequest;
+
+    await t.test('registration, password hashes, cookies and roles', async () => {
+      await call('/health', 200);
+      await call('/auth/me', 401);
+      await call('/auth/register', 400, { method: 'POST', body: {
+        name: 'Admin', role: 'admin', email: prefix + '@example.test', password,
+      } });
+      donor = await register('donor', 'donor', { donorKind: 'restaurant' });
+      receiver = await register('receiver', 'receiver');
+      ngo = await register('ngo', 'ngo');
+      organiser = await register('organiser', 'organiser');
+      const [rows] = await mysqlConnection.execute('SELECT password_hash FROM users WHERE id=?', [donor.id]);
+      assert.ok(await bcrypt.compare(password, rows[0].password_hash));
+      assert.notEqual(rows[0].password_hash, password);
+      await call('/auth/login', 401, { method: 'POST', body: { email: donor.email, password: 'wrong-password' } });
+      const signedIn = await call('/auth/login', 200, { method: 'POST', body: { email: adminEmail, password } });
+      assert.equal(signedIn.data.role, 'admin');
+      admin = signedIn.headers.get('set-cookie').split(';')[0];
+      await call('/auth/me', 200, { cookie: donor.cookie });
+      await call('/auth/logout', 403, { method: 'POST', cookie: donor.cookie, headers: { Origin: 'https://outside.example.test' } });
+      const logout = await call('/auth/logout', 204, { method: 'POST', cookie: donor.cookie });
+      assert.match(logout.headers.get('set-cookie'), /grably_session=;/);
+      await call('/admin/users', 403, { cookie: receiver.cookie });
+    });
+
+    await t.test('camera multipart, private fields, CRUD, search, pagination and nearby discovery', async () => {
+      await call('/listings', 403, { method: 'POST', cookie: ngo.cookie, body: photoForm(formFields()) });
+      await call('/listings', 400, { method: 'POST', cookie: donor.cookie, body: photoForm(formFields(), null) });
+      await call('/listings', 413, { method: 'POST', cookie: donor.cookie, body: photoForm(formFields(), Buffer.alloc(2097153)) });
+      lot = (await call('/listings', 201, { method: 'POST', cookie: donor.cookie, body: photoForm(formFields()) })).data;
+      assert.equal(lot.pickupAddress, undefined);
+      assert.equal(lot.captureHash, undefined);
+      assert.deepEqual(lot.location.coordinates, [76.78, 30.72]);
+      const saved = await Listing.findById(lot.id).select('+captureHash').lean();
+      assert.equal(saved.captureHash.length, 64);
+      assert.ok(!('lat' in saved) && !('lng' in saved));
+      const photo = await fetch(base + lot.imageUrl);
+      assert.equal(photo.status, 200);
+      assert.equal(photo.headers.get('content-type'), 'image/jpeg');
+      assert.ok((await photo.arrayBuffer()).byteLength > 100);
+      const query = '/listings?q=' + prefix + '&type=donation&category=Cooked%20food&lat=30.71801&lng=76.77411';
+      assert.equal((await call(query, 200)).data.listings[0].id, lot.id);
+      assert.equal((await call(query + '&sort=expiry', 200)).data.listings[0].id, lot.id);
+      assert.deepEqual((await call(query + '&page=2', 200)).data.listings, []);
+      assert.deepEqual((await call('/listings?q=' + prefix + '&lat=0&lng=0', 200)).data.listings, []);
+      await call('/listings/' + lot.id, 404, { method: 'PATCH', cookie: organiser.cookie, body: photoForm(formFields(), null) });
+      const edited = await call('/listings/' + lot.id, 200, {
+        method: 'PATCH', cookie: donor.cookie, body: photoForm(formFields({ name: prefix + ' edited rice' }), null),
+      });
+      assert.match(edited.data.name, /edited rice/);
+      const sale = photoForm(formFields({ type: 'sale', price: 75 }));
+      const withdrawn = (await call('/listings', 201, { method: 'POST', cookie: donor.cookie, body: sale })).data;
+      const sales = (await call('/listings?q=' + prefix + '&type=sale', 200)).data.listings;
+      assert.equal(sales.find(item => item.id === withdrawn.id).price, 75);
+      await call('/listings/' + withdrawn.id, 204, { method: 'DELETE', cookie: donor.cookie });
+      await call('/listings/' + withdrawn.id, 404);
+    });
+
+    await t.test('receiver can publish a sale and donor can request it', async () => {
+      const name = prefix + ' surplus groceries';
+      const { data: sale } = await call('/listings', 201, {
+        method: 'POST', cookie: receiver.cookie, body: photoForm(formFields({ name, type: 'sale', price: 90 })),
+      });
+      const { data: discovery } = await call('/listings?q=' + encodeURIComponent(name) + '&type=sale', 200);
+      assert.equal(discovery.listings.find(item => item.id === sale.id)?.price, 90);
+      const { data: mine } = await call('/listings/mine', 200, { cookie: receiver.cookie });
+      assert.ok(mine.some(item => item.id === sale.id));
+      await call('/requests', 400, { method: 'POST', cookie: receiver.cookie, body: { listingId: sale.id } });
+      await call('/requests', 403, { method: 'POST', cookie: organiser.cookie, body: { listingId: sale.id } });
+      const { data: request } = await call('/requests', 201, {
+        method: 'POST', cookie: donor.cookie, body: { listingId: sale.id },
+      });
+      const { data: outgoing } = await call('/requests/mine', 200, { cookie: donor.cookie });
+      const { data: incoming } = await call('/requests/incoming', 200, { cookie: receiver.cookie });
+      assert.ok(outgoing.some(item => item.id === request.id));
+      assert.ok(incoming.some(item => item.id === request.id));
+      await call('/requests/pickup/' + sale.id, 403, { cookie: donor.cookie });
+      await call('/requests/' + request.id + '/approve', 200, { method: 'POST', cookie: receiver.cookie });
+      await call('/requests/pickup/' + sale.id, 200, { cookie: donor.cookie });
+    });
+
+    await t.test('profile privacy, saved listings, discovery filters and moderation', async () => {
+      await call('/account/saved', 401);
+      const saved = '/account/saved/' + lot.id;
+      for (let i = 0; i < 2; i++) await call(saved, 204, { method: 'PUT', cookie: receiver.cookie });
+      const savedItems = (await call('/account/saved', 200, { cookie: receiver.cookie })).data;
+      assert.deepEqual(savedItems.map(item => item.id), [lot.id]);
+      assert.equal(savedItems[0].pickupAddress, undefined);
+      assert.equal((await call('/account/saved', 200, { cookie: ngo.cookie })).data.length, 0);
+      await call(saved, 204, { method: 'DELETE', cookie: receiver.cookie });
+      const profile = (await call('/account/profile', 200, { method: 'PATCH', cookie: receiver.cookie,
+        body: { name: receiver.name, bio: 'Fixture bio', area: 'Sector 17', role: 'admin' } })).data;
+      assert.equal(profile.role, 'receiver');
+      assert.equal((await call('/account/profile', 200, { cookie: receiver.cookie })).data.bio, 'Fixture bio');
+
+      const offered = (await call('/listings', 201, {
+        method: 'POST', cookie: donor.cookie, body: photoForm(formFields({
+          name: prefix + ' sale lot', type: 'sale', price: 80, diet: 'vegan', ingredients: 'Rice',
+          allergens: 'None declared', storage: 'Refrigerate', pickupWindow: 'Afternoon',
+          preparedAt: new Date(Date.now() - 60000).toISOString(),
+        })),
+      })).data;
+      assert.equal(offered.diet, 'vegan');
+      assert.equal(offered.allergens, 'None declared');
+      assert.equal(offered.pickupAddress, undefined);
+      const filtered = (await call('/listings?q=' + prefix + '&minPrice=75&maxPrice=85&sort=price', 200)).data.listings;
+      assert.deepEqual(filtered.map(item => item.id), [offered.id]);
+      await call('/account/saved/' + offered.id, 204, { method: 'PUT', cookie: receiver.cookie });
+      const report = { listingId: offered.id, reason: 'unsafe food' };
+      const posted = (await call('/account/reports', 201, { method: 'POST', body: report, cookie: receiver.cookie })).data;
+      await call('/account/reports', 409, { method: 'POST', body: report, cookie: receiver.cookie });
+      await call('/account/reports', 403, { cookie: receiver.cookie });
+      const reports = (await call('/account/reports', 200, { cookie: admin })).data;
+      assert.equal(reports.find(item => item.id === posted.id).status, 'open');
+      await call('/account/reports/' + posted.id, 204, { method: 'PATCH', body: { action: 'remove' }, cookie: admin });
+      await call('/listings/' + offered.id, 404);
+      assert.equal((await fetch(base + offered.imageUrl)).status, 404);
+      const media = await Listing.findById(offered.id).select('+mediaRemoved');
+      assert.equal(media.mediaRemoved, true);
+      assert.equal((await call('/account/saved', 200, { cookie: receiver.cookie })).data[0].status, 'withdrawn');
+    });
+
+    await t.test('live Redis detail cache, expiry timers and invalidation', { skip: process.env.TEST_REDIS !== 'true' }, async () => {
+      assert.ok(process.env.REDIS_URL, 'Set REDIS_URL for the Redis subtest.');
+      redis = createClient({ url: process.env.REDIS_URL, socket: { reconnectStrategy: false } });
+      redis.on('error', () => {});
+      await redis.connect();
+      const key = 'grably:listing:public:' + lot.id;
+      await call('/listings/' + lot.id, 200);
+      const cached = await redis.get(key);
+      assert.ok(cached);
+      assert.equal(JSON.parse(cached).pickupAddress, undefined);
+      assert.ok(await redis.pTTL('grably:listing:expiry:' + lot.id) > 0);
+      await call('/listings/' + lot.id, 200, {
+        method: 'PATCH', cookie: donor.cookie, body: photoForm(formFields({ name: prefix + ' updated cache' }), null),
+      });
+      assert.equal(await redis.get(key), null);
+      assert.match((await call('/listings/' + lot.id, 200)).data.name, /updated cache/);
+    });
+
+    await t.test('approval race, pickup privacy, collection, rejection and expiry', async () => {
+      await call('/requests/pickup/' + lot.id, 401);
+      await call('/requests/pickup/' + lot.id, 403, { cookie: receiver.cookie });
+      const users = [receiver, ngo];
+      const pending = [];
+      for (const user of users) {
+        pending.push((await call('/requests', 201, { method: 'POST', cookie: user.cookie, body: { listingId: lot.id } })).data);
+      }
+      await call('/requests', 409, { method: 'POST', cookie: receiver.cookie, body: { listingId: lot.id } });
+      await call('/requests/' + pending[0].id + '/approve', 404, { method: 'POST', cookie: organiser.cookie });
+      const decisions = await Promise.all(pending.map(item => call('/requests/' + item.id + '/approve', undefined,
+        { method: 'POST', cookie: donor.cookie })));
+      assert.deepEqual(decisions.map(item => item.status).sort(), [200, 409]);
+      const winner = decisions.findIndex(item => item.status === 200);
+      request = pending[winner];
+      request.participant = users[winner];
+      request.other = users[1 - winner];
+      // Simulate a missed MongoDB availability update after the SQL order committed.
+      await Listing.updateOne({ _id: lot.id }, { $set: { status: 'available' } });
+      await call('/listings/' + lot.id, 404);
+      assert.ok(!(await call('/listings', 200)).data.listings.some(item => item.id === lot.id));
+      assert.equal((await call('/requests/pickup/' + lot.id, 200, { cookie: request.participant.cookie })).data.pickupAddress, 'Private fixture address');
+      await call('/requests/pickup/' + lot.id, 403, { cookie: request.other.cookie });
+      await call('/requests/' + request.id + '/collect', 404, { method: 'POST', cookie: request.other.cookie });
+      await call('/requests/' + request.id + '/collect', 200, { method: 'POST', cookie: request.participant.cookie });
+      const notifications = (await call('/account/notifications', 200, { cookie: request.participant.cookie })).data;
+      assert.ok(notifications.items.some(item => item.message.includes('Request approved')));
+      const collection = notifications.items.find(item => item.message.includes('Collection completed'));
+      assert.ok(collection);
+      const mark = '/account/notifications/' + collection.id + '/read';
+      await call(mark, 204, { method: 'PATCH', cookie: request.other.cookie });
+      assert.equal((await call('/account/notifications', 200, { cookie: request.participant.cookie })).data.unread, notifications.unread);
+      await call(mark, 204, { method: 'PATCH', cookie: request.participant.cookie });
+      assert.equal((await call('/account/notifications', 200, { cookie: request.participant.cookie })).data.unread, notifications.unread - 1);
+      await call('/account/notifications/read', 204, { method: 'PATCH', cookie: request.participant.cookie });
+      assert.equal((await call('/account/notifications', 200, { cookie: request.participant.cookie })).data.unread, 0);
+      await call('/requests/pickup/' + lot.id, 403, { cookie: request.participant.cookie });
+      const active = (await call('/listings', 201, { method: 'POST', cookie: donor.cookie, body: photoForm(formFields()) })).data;
+      const declined = (await call('/requests', 201, { method: 'POST', cookie: receiver.cookie, body: { listingId: active.id } })).data;
+      await call('/requests/' + declined.id + '/reject', 200, { method: 'POST', cookie: donor.cookie });
+      const expiryRequest = (await call('/requests', 201, { method: 'POST', cookie: ngo.cookie, body: { listingId: active.id } })).data;
+      await call('/requests/' + expiryRequest.id + '/approve', 200, { method: 'POST', cookie: donor.cookie });
+      await Listing.updateOne({ _id: active.id }, { $set: { expiresAt: new Date(Date.now() - 2000) } });
+      expired = { listingId: active.id, requestId: expiryRequest.id };
+      await call('/account/saved/' + active.id, 204, { method: 'PUT', cookie: receiver.cookie });
+      await call('/listings/' + active.id, 404);
+      await call('/requests', 409, { method: 'POST', cookie: receiver.cookie, body: { listingId: active.id } });
+      await call('/requests/' + expiryRequest.id + '/approve', 409, { method: 'POST', cookie: donor.cookie });
+      await call('/requests/' + expiryRequest.id + '/collect', 409, { method: 'POST', cookie: ngo.cookie });
+      await call('/requests/pickup/' + active.id, 403, { cookie: ngo.cookie });
+      const removed = (await call('/listings', 201, { method: 'POST', cookie: donor.cookie, body: photoForm(formFields()) })).data;
+      removedRequest = (await call('/requests', 201, { method: 'POST', cookie: ngo.cookie, body: { listingId: removed.id } })).data.id;
+      await call('/requests/' + removedRequest + '/approve', 200, { method: 'POST', cookie: donor.cookie });
+      // Simulate the MongoDB write succeeding while the withdrawal SQL transaction fails.
+      await Listing.updateOne({ _id: removed.id }, { $set: { status: 'withdrawn' } });
+    });
+
+    await t.test('authenticated socket rooms, live messages and persisted history', async () => {
+      const guest = socket();
+      assert.match((await connectSocket(guest, 'connect_error')).message, /Sign in/);
+      const from = socket(donor.cookie);
+      const to = socket(request.participant.cookie);
+      const outside = socket(request.other.cookie);
+      await Promise.all([connectSocket(from), connectSocket(to), connectSocket(outside)]);
+      const payload = { requestId: request.id };
+      assert.equal((await outside.timeout(3000).emitWithAck('chat:join', payload)).ok, false);
+      assert.equal((await outside.timeout(3000).emitWithAck('chat:send', { ...payload, text: 'forbidden' })).ok, false);
+      assert.equal((await from.timeout(3000).emitWithAck('chat:join', payload)).ok, true);
+      assert.equal((await to.timeout(3000).emitWithAck('chat:join', payload)).ok, true);
+      const live = once(to, 'chat:message', { signal: AbortSignal.timeout(5000) });
+      await from.timeout(3000).emitWithAck('chat:send', { ...payload, text: 'Thanks for collecting!' });
+      assert.equal((await live)[0].text, 'Thanks for collecting!');
+      assert.equal(await Message.countDocuments({ requestId: request.id }), 1);
+      to.disconnect();
+      const again = socket(request.participant.cookie);
+      await connectSocket(again);
+      const history = await again.timeout(3000).emitWithAck('chat:join', payload);
+      assert.equal(history.messages[0].text, 'Thanks for collecting!');
+      assert.equal(history.conversation.name, lot.name.replace(' rice', ' edited rice'));
+      assert.equal(history.conversation.partner, donor.name);
+    });
+
+    await t.test('event ownership, atomic seat limits and leftover donations', async () => {
+      const payload = {
+        name: prefix + ' gathering', description: 'Community gathering', area: 'Sector 17',
+        startsAt: new Date(Date.now() + 3600000).toISOString(),
+        endsAt: new Date(Date.now() + 7200000).toISOString(), maxSeats: 1,
+      };
+      await call('/events', 403, { method: 'POST', cookie: donor.cookie, body: payload });
+      const event = (await call('/events', 201, { method: 'POST', cookie: organiser.cookie, body: payload })).data;
+      await call('/listings', 400, { method: 'POST', cookie: organiser.cookie, body: photoForm(formFields({ eventId: event.id })) });
+      const replies = await Promise.all([receiver, ngo].map(user =>
+        call('/events/' + event.id + '/join', undefined, { method: 'POST', cookie: user.cookie })));
+      assert.deepEqual(replies.map(result => result.status).sort(), [200, 409]);
+      assert.equal((await call('/events/' + event.id, 200)).data.remainingSeats, 0);
+      const joined = replies[0].status === 200 ? receiver : ngo;
+      const eventCard = (await call('/events', 200, { cookie: joined.cookie })).data.find(item => item.id === event.id);
+      assert.equal(eventCard.joined, true);
+      assert.equal(eventCard.organiserName, organiser.name);
+      assert.equal(eventCard.participants, undefined);
+      await call('/events/joined', 401);
+      assert.ok((await call('/events/joined', 200, { cookie: joined.cookie })).data.some(item => item.id === event.id && item.joined));
+      await call('/events/' + event.id + '/join', 409, { method: 'POST', cookie: joined.cookie });
+      await call('/events/' + event.id, 200, { method: 'PATCH', cookie: organiser.cookie, body: { ...payload, maxSeats: 2 } });
+      assert.ok((await call('/account/notifications', 200, { cookie: joined.cookie })).data.items.some(item => item.message.endsWith('was updated.')));
+      const cancelled = (await call('/events', 201, { method: 'POST', cookie: organiser.cookie, body: payload })).data;
+      await call('/events/' + cancelled.id + '/join', 200, { method: 'POST', cookie: joined.cookie });
+      await call('/events/' + cancelled.id, 204, { method: 'DELETE', cookie: organiser.cookie });
+      assert.ok((await call('/account/notifications', 200, { cookie: joined.cookie })).data.items.some(item => item.message.endsWith('was cancelled.')));
+      await Event.updateOne({ _id: event.id }, { $set: { endsAt: new Date(Date.now() - 1000) } });
+      const donation = (await call('/listings', 201, {
+        method: 'POST', cookie: organiser.cookie, body: photoForm(formFields({ eventId: event.id })),
+      })).data;
+      assert.equal(donation.eventId, event.id);
+      const [user] = (await call('/admin/users', 200, { cookie: admin })).data;
+      assert.equal(user.password_hash, undefined);
+      await call('/admin/listings/' + donation.id, 204, { method: 'DELETE', cookie: admin });
+      await call('/listings/' + donation.id, 404);
+    });
+
+    await t.test('impact aggregates and data survive a backend restart', async () => {
+      const impact = (await call('/impact', 200)).data;
+      assert.ok(impact.completedOrders > 0);
+      assert.ok(impact.quantities.some(item => item.unit === 'servings' && item.quantity >= 3));
+      for (const client of sockets) client.disconnect();
+      await stopServer(server);
+      server = startServer(scratch, adminEmail);
+      base = await server.ready;
+      await call('/auth/me', 200, { cookie: donor.cookie });
+      const orders = (await call('/requests/mine', 200, { cookie: request.participant.cookie })).data;
+      assert.equal(orders.find(item => item.id === request.id).status, 'collected');
+      assert.equal((await Listing.findById(expired.listingId).lean()).status, 'expired');
+      const expiredOrders = (await call('/requests/mine', 200, { cookie: ngo.cookie })).data;
+      assert.equal(expiredOrders.find(item => item.id === expired.requestId).status, 'expired');
+      assert.equal(expiredOrders.find(item => item.id === removedRequest).status, 'cancelled');
+      assert.equal((await call('/account/saved', 200, { cookie: receiver.cookie })).data.find(item => item.id === expired.listingId).status, 'expired');
+      assert.ok((await call('/account/notifications', 200, { cookie: receiver.cookie })).data.items.some(item => item.message.includes('Saved listing expired')));
+      assert.deepEqual((await call('/impact', 200)).data, impact);
+      assert.equal(await Message.countDocuments({ requestId: request.id }), 1);
+    });
+  } finally {
+    for (const client of sockets) client.disconnect();
+    if (redis?.isOpen) await redis.quit();
+    if (mysqlConnection) await mysqlConnection.end();
+    await mongoose.disconnect();
+    await stopServer(server);
+    assert.equal(path.dirname(path.resolve(scratch)), path.resolve(os.tmpdir()));
+    assert.match(path.basename(scratch), /^grably-integration-/);
+    await fs.rm(scratch, { recursive: true, force: true });
+  }
+});

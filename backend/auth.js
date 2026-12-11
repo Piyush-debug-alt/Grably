@@ -1,0 +1,134 @@
+const express = require('express');
+const bcrypt = require('bcrypt');
+const jwt = require('jsonwebtoken');
+const { sql, cache } = require('./database');
+const { fail, text } = require('./validation');
+
+const router = express.Router();
+const roles = ['donor', 'receiver', 'ngo', 'organiser'];
+const cookieName = 'grably_session';
+const sessionMs = 12 * 60 * 60 * 1000;
+const cookieOptions = { httpOnly: true, sameSite: 'lax', path: '/', secure: process.env.COOKIE_SECURE === 'true' };
+const attempts = new Map();
+let attemptWindow;
+
+function emailOf(value) {
+  const email = text(value, 'Email', 254).toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) fail(400, 'Enter a valid email.');
+  return email;
+}
+
+function passwordOf(value) {
+  if (typeof value !== 'string' || value.length < 8 || Buffer.byteLength(value) > 72) {
+    fail(400, 'Use a password of at least 8 characters and at most 72 bytes.');
+  }
+  return value;
+}
+
+function issueSession(res, user) {
+  const token = jwt.sign({}, process.env.JWT_SECRET, {
+    algorithm: 'HS256', subject: String(user.id), issuer: 'grably', expiresIn: '12h',
+  });
+  res.cookie(cookieName, token, { ...cookieOptions, maxAge: sessionMs });
+}
+
+async function userFromCookie(cookie, includeExpiry = false) {
+  const entry = (cookie || '').split(';').find(part => part.trim().startsWith(cookieName + '='));
+  if (!entry) fail(401, 'Sign in to continue.');
+  let payload;
+  try {
+    payload = jwt.verify(entry.trim().slice(cookieName.length + 1), process.env.JWT_SECRET, {
+      issuer: 'grably', algorithms: ['HS256'],
+    });
+  } catch {
+    fail(401, 'Sign in again.');
+  }
+  const [user] = await sql('SELECT id, name, email, role, donor_kind AS donorKind FROM users WHERE id = ?', [Number(payload.sub)]);
+  if (!user) fail(401, 'Account unavailable.');
+  if (includeExpiry) user.sessionExpiresAt = payload.exp * 1000;
+  return user;
+}
+
+async function authenticate(req, res, next) {
+  req.user = await userFromCookie(req.headers.cookie);
+  next();
+}
+
+function allow(...permitted) {
+  return (req, res, next) => {
+    if (!permitted.includes(req.user.role)) fail(403, 'Your account role cannot perform this action.');
+    next();
+  };
+}
+
+async function limitAuth(req, res, next) {
+  const window = Math.floor(Date.now() / 600000);
+  const key = 'grably:auth:' + window + ':' + req.ip;
+  const result = await cache(client => client.multi().incr(key).expire(key, 600).exec());
+  let count = result && result[0];
+  if (count === null) {
+    if (attemptWindow !== window) attempts.clear();
+    attemptWindow = window;
+    count = (attempts.get(key) || 0) + 1;
+    attempts.set(key, count);
+  }
+  if (count > 20) fail(429, 'Too many attempts. Try again later.');
+  next();
+}
+
+router.post('/register', limitAuth, async (req, res) => {
+  const input = req.body || {};
+  const name = text(input.name, 'Name', 80);
+  const email = emailOf(input.email);
+  const password = passwordOf(input.password);
+  if (!roles.includes(input.role)) fail(400, 'Choose a valid account role.');
+  const donorKind = input.role === 'donor' ? input.donorKind : null;
+  if (input.role === 'donor' && !['household', 'restaurant'].includes(donorKind)) fail(400, 'Choose a donor category.');
+  const hash = await bcrypt.hash(password, 12);
+  let result;
+  try {
+    result = await sql('INSERT INTO users (name, email, password_hash, role, donor_kind) VALUES (?, ?, ?, ?, ?)',
+      [name, email, hash, input.role, donorKind]);
+  } catch (error) {
+    if (error.code === 'ER_DUP_ENTRY') fail(409, 'This email is already registered.');
+    throw error;
+  }
+  const user = { id: result.insertId, name, email, role: input.role, donorKind };
+  issueSession(res, user);
+  res.status(201).json(user);
+});
+
+router.post('/login', limitAuth, async (req, res) => {
+  const input = req.body || {};
+  const [user] = await sql('SELECT id, name, email, role, donor_kind AS donorKind, password_hash FROM users WHERE email = ?',
+    [emailOf(input.email)]);
+  const password = passwordOf(input.password);
+  if (!user || !await bcrypt.compare(password, user.password_hash)) fail(401, 'Incorrect email or password.');
+  delete user.password_hash;
+  issueSession(res, user);
+  res.json(user);
+});
+
+router.post('/logout', (req, res) => {
+  res.clearCookie(cookieName, cookieOptions);
+  res.status(204).end();
+});
+router.get('/me', authenticate, (req, res) => res.json(req.user));
+
+async function setupAdmin() {
+  if (!process.env.ADMIN_EMAIL && !process.env.ADMIN_PASSWORD) return;
+  const email = emailOf(process.env.ADMIN_EMAIL);
+  const password = passwordOf(process.env.ADMIN_PASSWORD);
+  const [user] = await sql('SELECT role FROM users WHERE email = ?', [email]);
+  if (user && user.role !== 'admin') throw new Error('The administrator email belongs to a non-admin account.');
+  if (!user) {
+    const hash = await bcrypt.hash(password, 12);
+    await sql('INSERT INTO users (name, email, password_hash, role) VALUES (?, ?, ?, ?)',
+      ['Administrator', email, hash, 'admin']);
+  }
+}
+
+const listingOwner = allow('donor', 'receiver', 'organiser');
+const foodRequester = allow('donor', 'receiver', 'ngo');
+
+module.exports = { router, authenticate, allow, listingOwner, foodRequester, userFromCookie, setupAdmin };

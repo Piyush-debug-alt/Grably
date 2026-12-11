@@ -1,0 +1,316 @@
+const express = require('express');
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const { createHmac, randomUUID } = require('node:crypto');
+const multer = require('multer');
+const cloudinary = require('cloudinary').v2;
+const { Listing, Event, categories, units } = require('./models');
+const { sql, transaction, lockListing, cache } = require('./database');
+const { authenticate, listingOwner } = require('./auth');
+const { fail, text, number, date, mongoId } = require('./validation');
+
+const router = express.Router();
+const mediaFolder = path.resolve(process.env.MEDIA_DIR || path.join(__dirname, 'media'));
+const localMedia = (process.env.MEDIA_DRIVER || 'local') === 'local';
+const upload = multer({ storage: multer.memoryStorage(), limits: {
+  fileSize: 2 * 1024 * 1024, files: 1, fields: 20, fieldSize: 2048,
+} }).single('photo');
+
+function publicListing(item) {
+  return {
+    id: String(item._id), ownerId: item.ownerId, ownerName: item.ownerName, donorKind: item.donorKind,
+    name: item.name, description: item.description, category: item.category, quantity: item.quantity,
+    unit: item.unit, type: item.type, price: item.price, area: item.area, location: item.location,
+    imageUrl: item.mediaHidden ? null : item.imageUrl, mediaHidden: item.mediaHidden,
+    demo: item.demo === true,
+    capturedAt: item.capturedAt, expiresAt: item.expiresAt,
+    diet: item.diet, ingredients: item.ingredients, allergens: item.allergens,
+    storage: item.storage, preparedAt: item.preparedAt, pickupWindow: item.pickupWindow,
+    status: item.status, updatedAt: item.updatedAt, eventId: item.eventId,
+  };
+}
+
+function listingFields(input) {
+  if (!categories.includes(input.category) || !units.includes(input.unit)) fail(400, 'Choose a category and quantity unit.');
+  if (!['donation', 'sale'].includes(input.type)) fail(400, 'Choose donation or sale.');
+  const quantity = number(input.quantity, 'quantity', 0.01, 100000);
+  const price = input.type === 'sale' ? number(input.price, 'price', 0.01, 100000) : null;
+  if (+quantity.toFixed(2) !== quantity || (price !== null && +price.toFixed(2) !== price)) {
+    fail(400, 'Use up to two decimal places.');
+  }
+  const expiresAt = date(input.expiresAt, 'expiry date and time');
+  if (expiresAt <= new Date()) fail(400, 'Expiry must be in the future.');
+  const diet = input.diet || 'unspecified';
+  if (!['unspecified', 'vegetarian', 'vegan', 'non-vegetarian'].includes(diet)) fail(400, 'Choose a valid food type.');
+  const preparedAt = input.category === 'Cooked food' && input.preparedAt ? date(input.preparedAt, 'preparation time') : null;
+  if (preparedAt && preparedAt > new Date()) fail(400, 'Preparation time cannot be in the future.');
+  return {
+    name: text(input.name, 'Item name', 100), description: text(input.description, 'Description', 1000),
+    category: input.category, quantity, unit: input.unit, type: input.type, price,
+    area: text(input.area, 'Public area', 100), pickupAddress: text(input.pickupAddress, 'Pickup address', 250),
+    expiresAt, diet, preparedAt,
+    ingredients: input.ingredients ? text(input.ingredients, 'Ingredients', 400) : '',
+    allergens: input.allergens ? text(input.allergens, 'Allergens', 250) : '',
+    storage: input.storage ? text(input.storage, 'Storage instructions', 250) : '',
+    pickupWindow: input.pickupWindow ? text(input.pickupWindow, 'Pickup window', 120) : '',
+  };
+}
+
+function photoBuffer(file) {
+  const bytes = file && file.buffer;
+  if (!bytes || file.mimetype !== 'image/jpeg' || bytes.length < 8 ||
+      bytes.readUInt16BE(0) !== 0xffd8 || bytes.readUInt16BE(bytes.length - 2) !== 0xffd9) {
+    fail(400, 'Capture a JPEG photo with the camera.');
+  }
+  // Keep the JPEG data and omit application metadata such as EXIF location.
+  const parts = [bytes.subarray(0, 2)];
+  let offset = 2;
+  while (offset + 4 < bytes.length && bytes[offset] === 0xff) {
+    const marker = bytes[offset + 1];
+    const length = bytes.readUInt16BE(offset + 2);
+    const end = offset + 2 + length;
+    if (length < 2 || end >= bytes.length) break;
+    if (marker === 0xda) {
+      parts.push(bytes.subarray(offset));
+      return Buffer.concat(parts);
+    }
+    if (marker < 0xe1 || (marker > 0xef && marker !== 0xfe)) parts.push(bytes.subarray(offset, end));
+    offset = end;
+  }
+  fail(400, 'The JPEG photo is invalid.');
+}
+
+async function capture(req) {
+  const bytes = photoBuffer(req.file);
+  const lat = number(req.body.lat, 'latitude', -90, 90);
+  const lng = number(req.body.lng, 'longitude', -180, 180);
+  const captureHash = createHmac('sha256', process.env.LOCATION_SECRET)
+    .update(req.user.id + ':' + lat.toFixed(6) + ',' + lng.toFixed(6)).digest('hex');
+  const location = { type: 'Point', coordinates: [Math.round(lng * 50) / 50, Math.round(lat * 50) / 50] };
+  const capturedAt = new Date();
+  if (localMedia) {
+    const imageKey = randomUUID() + '.jpg';
+    await fs.mkdir(mediaFolder, { recursive: true });
+    await fs.writeFile(path.join(mediaFolder, imageKey), bytes, { flag: 'wx' });
+    return { captureHash, location, capturedAt, imageKey, imageUrl: '/media/' + imageKey };
+  }
+  if (!process.env.CLOUDINARY_URL) fail(503, 'Photo storage is unavailable.');
+  const result = await new Promise((resolve, reject) => {
+    cloudinary.uploader.upload_stream({ folder: 'grably', resource_type: 'image', format: 'jpg' },
+      (error, image) => error ? reject(error) : resolve(image)).end(bytes);
+  }).catch(() => fail(502, 'Photo upload failed. Try again.'));
+  return { captureHash, location, capturedAt, imageKey: result.public_id, imageUrl: result.secure_url };
+}
+
+async function removeMedia(key) {
+  if (/^[a-f0-9-]{36}\.jpg$/.test(key)) {
+    await fs.unlink(path.join(mediaFolder, key)).catch(error => {
+      if (error.code !== 'ENOENT') throw error;
+    });
+  } else {
+    if (!process.env.CLOUDINARY_URL) throw new Error('Photo storage is unavailable.');
+    const result = await cloudinary.uploader.destroy(key, { invalidate: true });
+    if (!['ok', 'not found'].includes(result.result)) throw new Error('Media not removed.');
+  }
+}
+
+function publicKey(id) {
+  return 'grably:listing:public:' + id;
+}
+
+async function invalidate(id) {
+  await cache(client => client.del(publicKey(id)));
+}
+
+async function rememberExpiry(item) {
+  const ttl = item.expiresAt.getTime() - Date.now();
+  if (ttl > 0) await cache(client => client.set('grably:listing:expiry:' + item.id, '1', { PX: ttl }));
+}
+
+router.get('/', async (req, res) => {
+  const filters = { status: 'available', expiresAt: { $gt: new Date() } };
+  const orders = await sql('SELECT listing_id FROM orders');
+  if (orders.length) filters._id = { $nin: orders.map(order => order.listing_id) };
+  if (req.query.category) {
+    if (!categories.includes(req.query.category)) fail(400, 'Invalid category.');
+    filters.category = req.query.category;
+  }
+  if (req.query.diet) {
+    if (!['vegetarian', 'vegan', 'non-vegetarian', 'unspecified'].includes(req.query.diet)) fail(400, 'Invalid dietary preference.');
+    filters.diet = req.query.diet;
+  }
+  if (req.query.area) {
+    const area = text(req.query.area, 'Area', 80).replace(/[.*+?^$(){}|[\]\\]/g, '\\$&');
+    filters.area = new RegExp(area, 'i');
+  }
+  if (req.query.expiresWithin !== undefined) {
+    const hours = number(req.query.expiresWithin, 'expiry window', 1, 48);
+    filters.expiresAt.$lte = new Date(Date.now() + hours * 60 * 60 * 1000);
+  }
+  if (req.query.type) {
+    if (!['donation', 'sale'].includes(req.query.type)) fail(400, 'Invalid listing type.');
+    filters.type = req.query.type;
+  }
+  if (req.query.minPrice || req.query.maxPrice) {
+    const min = number(req.query.minPrice || 0, 'minimum price', 0, 100000);
+    const max = number(req.query.maxPrice || 100000, 'maximum price', min, 100000);
+    filters.type = 'sale';
+    filters.price = { $gte: min, $lte: max };
+  }
+  if (req.query.q) {
+    const keyword = text(req.query.q, 'Search', 80).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const search = new RegExp(keyword, 'i');
+    filters.$or = [{ name: search }, { description: search }, { area: search }];
+  }
+  const nearby = req.query.lat !== undefined || req.query.lng !== undefined;
+  if (nearby) {
+    const lng = number(req.query.lng, 'longitude', -180, 180);
+    const lat = number(req.query.lat, 'latitude', -90, 90);
+    const km = number(req.query.km ?? 10, 'search radius', 1, 50);
+    filters.location = { $near: { $geometry: { type: 'Point', coordinates: [lng, lat] }, $maxDistance: km * 1000 } };
+  }
+  const page = number(req.query.page ?? 1, 'page', 1, 1000);
+  if (!Number.isInteger(page)) fail(400, 'Enter a whole page number.');
+  const perPage = 12;
+  const sort = req.query.sort || (nearby ? 'distance' : 'newest');
+  if (!['distance', 'newest', 'expiry', 'price'].includes(sort) || (sort === 'distance' && !nearby)) fail(400, 'Choose a valid sort.');
+  const query = Listing.find(filters).skip((page - 1) * perPage).limit(perPage + 1);
+  if (sort === 'newest') query.sort({ createdAt: -1, _id: -1 });
+  if (sort === 'expiry') query.sort({ expiresAt: 1, _id: 1 });
+  if (sort === 'price') query.sort({ price: 1, _id: 1 });
+  const rows = await query.lean();
+  res.json({
+    listings: rows.slice(0, perPage).filter(item => item.expiresAt > new Date()).map(publicListing),
+    hasNext: rows.length > perPage,
+  });
+});
+
+router.get('/mine', authenticate, listingOwner, async (req, res) => {
+  const rows = await Listing.find({ ownerId: req.user.id }).select('+pickupAddress').sort({ createdAt: -1 }).lean();
+  const orders = await sql('SELECT o.listing_id, o.status FROM orders o JOIN requests r ON r.id=o.request_id WHERE r.owner_id=?',
+    [req.user.id]);
+  res.json(rows.map(item => {
+    const order = orders.find(row => row.listing_id === String(item._id));
+    const listing = publicListing(item);
+    if (listing.status !== 'withdrawn' && order) listing.status = order.status === 'approved' ? 'reserved' : order.status;
+    if (['available', 'reserved'].includes(listing.status) && item.expiresAt <= new Date()) listing.status = 'expired';
+    return { ...listing, pickupAddress: item.pickupAddress };
+  }));
+});
+
+router.get('/:id', async (req, res) => {
+  const id = mongoId(req.params.id);
+  const filters = { _id: id, status: 'available', expiresAt: { $gt: new Date() } };
+  const [order] = await sql('SELECT id FROM orders WHERE listing_id=?', [id]);
+  const meta = !order && await Listing.findOne(filters).select('expiresAt updatedAt').lean();
+  if (!meta || meta.expiresAt <= new Date()) fail(404, 'Listing is no longer available.');
+  const hit = await cache(async client => {
+    const stored = await client.get(publicKey(id));
+    return stored && JSON.parse(stored);
+  });
+  if (hit?.updatedAt === meta.updatedAt.toISOString() && meta.expiresAt > new Date()) return res.json(hit);
+  const item = await Listing.findOne(filters).lean();
+  if (!item || item.expiresAt <= new Date()) fail(404, 'Listing is no longer available.');
+  const value = publicListing(item);
+  const expiryTimer = await cache(client => client.pTTL('grably:listing:expiry:' + id));
+  const ttl = Math.min(expiryTimer > 0 ? expiryTimer : 60000, 60000, item.expiresAt.getTime() - Date.now());
+  if (ttl > 0) await cache(client => client.set(publicKey(id), JSON.stringify(value), { PX: ttl }));
+  res.json(value);
+});
+
+router.post('/', authenticate, listingOwner, upload, async (req, res) => {
+  const fields = listingFields(req.body || {});
+  let eventId;
+  if (req.body.eventId) {
+    eventId = mongoId(req.body.eventId);
+    const event = await Event.findOne({ _id: eventId, organiserId: req.user.id, cancelled: false, endsAt: { $lte: new Date() } });
+    if (!event || fields.type !== 'donation') fail(400, 'Leftover listings must be donations from one of your completed events.');
+  }
+  const photo = await capture(req);
+  let listing;
+  try {
+    listing = await Listing.create({
+      ...fields, ...photo, eventId, ownerId: req.user.id, ownerName: req.user.name,
+      donorKind: req.user.role === 'organiser' ? 'event organiser' : req.user.donorKind,
+    });
+  } catch (error) {
+    await removeMedia(photo.imageKey).catch(() => console.warn('Could not clean up an unpublished photo.'));
+    throw error;
+  }
+  await rememberExpiry(listing);
+  res.status(201).json(publicListing(listing));
+});
+
+router.patch('/:id', authenticate, listingOwner, upload, async (req, res) => {
+  const id = mongoId(req.params.id);
+  const fields = listingFields(req.body || {});
+  let photo;
+  let oldKey;
+  let listing;
+  if (req.file) {
+    const current = await Listing.findById(id).select('ownerId eventId status expiresAt');
+    if (!current || current.ownerId !== req.user.id) fail(404, 'Listing not found.');
+    if (current.status !== 'available' || current.expiresAt <= new Date()) fail(409, 'This listing can no longer be edited.');
+    if (current.eventId && fields.type !== 'donation') fail(400, 'Event leftovers must be donated.');
+    photo = await capture(req);
+  }
+  try {
+    listing = await transaction(async connection => {
+      await lockListing(connection, id);
+      const item = await Listing.findById(id).select('+imageKey');
+      if (!item || item.ownerId !== req.user.id) fail(404, 'Listing not found.');
+      const [order] = await sql('SELECT id FROM orders WHERE listing_id=?', [id], connection);
+      if (order || item.status !== 'available' || item.expiresAt <= new Date()) fail(409, 'This listing can no longer be edited.');
+      if (item.eventId && fields.type !== 'donation') fail(400, 'Event leftovers must be donated.');
+      oldKey = item.imageKey;
+      item.set({ ...fields, ...photo });
+      return item.save();
+    });
+  } catch (error) {
+    if (photo) {
+      const saved = await Listing.exists({ _id: id, imageKey: photo.imageKey }).catch(() => true);
+      if (!saved) await removeMedia(photo.imageKey).catch(() => console.warn('Could not clean up an unpublished photo.'));
+    }
+    throw error;
+  }
+  if (photo && oldKey) await removeMedia(oldKey).catch(() => console.warn('Could not remove a replaced photo.'));
+  await invalidate(id);
+  await rememberExpiry(listing);
+  res.json(publicListing(listing));
+});
+
+async function withdraw(id, user) {
+  let mediaKey;
+  await transaction(async connection => {
+    await lockListing(connection, id);
+    const item = await Listing.findById(id).select('+imageKey +mediaRemoved');
+    if (!item || (user.role !== 'admin' && item.ownerId !== user.id)) fail(404, 'Listing not found.');
+    const [order] = await sql('SELECT status FROM orders WHERE listing_id=?', [id], connection);
+    if (user.role !== 'admin' && order && order.status === 'approved') fail(409, 'An approved request is active.');
+    item.status = 'withdrawn';
+    if (user.role === 'admin') {
+      item.mediaHidden = true;
+      if (!item.mediaRemoved) mediaKey = item.imageKey;
+      if (!item.imageKey) item.mediaRemoved = true;
+    }
+    await item.save();
+    await sql("UPDATE orders SET status='cancelled' WHERE listing_id=? AND status='approved'", [id], connection);
+    await sql("UPDATE requests SET status='cancelled' WHERE listing_id=? AND status IN ('pending','approved')", [id], connection);
+  });
+  await invalidate(id);
+  if (mediaKey) {
+    try {
+      await removeMedia(mediaKey);
+      await Listing.updateOne({ _id: id, imageKey: mediaKey }, { $set: { mediaRemoved: true } });
+    } catch {
+      fail(502, 'Listing disabled. Media removal is pending. Retry moderation.');
+    }
+  }
+}
+
+router.delete('/:id', authenticate, listingOwner, async (req, res) => {
+  await withdraw(mongoId(req.params.id), req.user);
+  res.status(204).end();
+});
+
+module.exports = { router, publicListing, withdraw, invalidate, localMedia, mediaFolder };

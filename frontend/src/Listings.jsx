@@ -1,0 +1,989 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import L from 'leaflet';
+import 'leaflet/dist/leaflet.css';
+import { api, categories, units, owners, receivers, localDate, formatDate, money, foodQuantity, position, useResource, useClock, demoMode } from './api';
+import { demoAreaLocations } from './demoData';
+import { ConfirmButton, SaveButton, useAuth } from './auth';
+import { CategoryIcon, Icon } from './Icons';
+
+function expiryLabel(expiresAt, now) {
+  const ms = Date.parse(expiresAt) - now;
+  if (!Number.isFinite(ms)) return '';
+  if (ms <= 0) return 'Expired';
+  const minutes = Math.ceil(ms / 60000);
+  if (minutes >= 1440) return 'Expires in ' + Math.floor(minutes / 1440) + 'd ' + Math.floor(minutes % 1440 / 60) + 'h';
+  if (minutes >= 60) return 'Expires in ' + Math.floor(minutes / 60) + 'h ' + minutes % 60 + 'm';
+  return 'Expires in ' + minutes + 'm';
+}
+
+function Expiry({ date, now }) {
+  const label = expiryLabel(date, now);
+  const urgent = Date.parse(date) - now <= 3600000;
+  return label && <p className={'product-expiry' + (urgent ? ' expiry-soon' : '')}><Icon name="clock" size={16} />{label}</p>;
+}
+
+function ListingPhoto({ listing, className, lazy = false }) {
+  const [failed, setFailed] = useState(false);
+  if (failed || !listing.imageUrl || listing.mediaHidden) return null;
+  return <img className={className} src={listing.imageUrl} alt={listing.name} loading={lazy ? 'lazy' : undefined} onError={() => setFailed(true)} />;
+}
+
+export function ListingCard({ listing, now, onSavedChange }) {
+  const url = '/listings/' + listing.id;
+  return <article className="card product-card">
+    <div className="product-body">
+      <h3><Link className="product-link" to={url}>{listing.name}</Link></h3>
+      <p className="listing-kind">{listing.category}{listing.diet && listing.diet !== 'unspecified' && ' / ' + listing.diet}</p>
+      <p className="product-price">{listing.type === 'sale' ? money(listing.price) : 'Free donation'}</p>
+      <div className="product-facts">
+        <span><Icon name="location" size={16} />{listing.area}</span>
+        <span><Icon name="box" size={16} />{foodQuantity(listing.quantity, listing.unit)}</span>
+      </div>
+      <Expiry date={listing.expiresAt} now={now} />
+    </div>
+    <ListingPhoto key={listing.imageUrl} listing={listing} className="product-photo" lazy />
+    <SaveButton id={listing.id} name={listing.name} onChange={onSavedChange} compact />
+  </article>;
+}
+
+const recentKey = demoMode ? 'grably-demo-recent-v1' : 'grably-recent';
+
+function recentListings() {
+  try {
+    const value = JSON.parse(localStorage.getItem(recentKey) || '[]');
+    return Array.isArray(value) ? value : [];
+  } catch {
+    return [];
+  }
+}
+
+function publicPoint(listing) {
+  const point = listing.location?.coordinates;
+  if (!Array.isArray(point) || point.length !== 2) return null;
+  const [lng, lat] = point;
+  return Number.isFinite(lng) && Number.isFinite(lat) && Math.abs(lng) <= 180 && Math.abs(lat) <= 90 ? [lat, lng] : null;
+}
+
+function popupFor(item, navigate) {
+  const popup = document.createElement('div');
+  popup.className = 'map-popup';
+  if (item.imageUrl && !item.mediaHidden) {
+    const image = document.createElement('img');
+    image.src = item.imageUrl;
+    image.alt = item.name;
+    popup.append(image);
+  }
+  const title = document.createElement('strong');
+  title.textContent = item.name;
+  const facts = document.createElement('p');
+  facts.textContent = [item.type === 'sale' ? money(item.price) : 'Free donation',
+    foodQuantity(item.quantity, item.unit), expiryLabel(item.expiresAt, Date.now())].filter(Boolean).join(' · ');
+  const link = document.createElement('a');
+  link.href = '/listings/' + encodeURIComponent(item.id);
+  link.textContent = 'View listing';
+  link.addEventListener('click', event => {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    event.preventDefault();
+    navigate(link.getAttribute('href'));
+  });
+  popup.append(title, facts, link);
+  return popup;
+}
+
+function ListingMap({ listings, selected, onSelect, single = false, saved = false }) {
+  const navigate = useNavigate();
+  const element = useRef(null);
+  const [tilesFailed, setTilesFailed] = useState(false);
+  const map = useRef(null);
+  const markers = useRef(new Map());
+  const bounds = useRef(null);
+  const hasPoints = listings.some(item => publicPoint(item));
+
+  function fit() {
+    if (!map.current || !bounds.current?.isValid()) return;
+    map.current.fitBounds(bounds.current, { padding: [30, 30], maxZoom: single ? 14 : 13, animate: false });
+  }
+
+  useEffect(() => {
+    if (!hasPoints) return;
+    const instance = L.map(element.current, { scrollWheelZoom: false, zoomAnimation: false }).setView([30.7, 76.7], 10);
+    const tiles = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>', maxZoom: 18,
+    });
+    let hasTiles = false;
+    setTilesFailed(false);
+    tiles.on('tileerror', () => { if (!hasTiles) setTilesFailed(true); });
+    tiles.on('tileload', () => { hasTiles = true; setTilesFailed(false); });
+    tiles.addTo(instance);
+    map.current = instance;
+    const resize = new ResizeObserver(() => instance.invalidateSize({ pan: false }));
+    resize.observe(element.current);
+    return () => { resize.disconnect(); instance.remove(); map.current = null; };
+  }, [hasPoints]);
+
+  useEffect(() => {
+    if (!map.current) return;
+    const layer = L.layerGroup().addTo(map.current);
+    markers.current.clear();
+    bounds.current = L.latLngBounds([]);
+    const groups = new Map();
+    for (const item of listings) {
+      const point = publicPoint(item);
+      if (!point) continue;
+      const key = String(point);
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push({ item, point });
+    }
+    for (const group of groups.values()) {
+      group.forEach(({ item, point }, index) => {
+        const color = item.type === 'sale' ? '#235f95' : '#24734b';
+        const marker = L.marker(point, {
+          title: item.name,
+          icon: L.divIcon({ className: 'food-map-icon', iconSize: [24, 24], iconAnchor: [12, 12],
+            html: '<span style="--pin-color:' + color + '"></span>' }),
+        }).addTo(layer);
+        if (group.length > 1) {
+          const angle = 2 * Math.PI * index / group.length;
+          const radius = Math.max(17, group.length * 4);
+          marker.getElement().firstChild.style.transform = 'translate(' + Math.round(Math.cos(angle) * radius)
+            + 'px,' + Math.round(Math.sin(angle) * radius) + 'px)';
+        }
+        if (single || !item.id) {
+          L.circle(point, { radius: 350, color, fillOpacity: 0.12, interactive: false }).addTo(layer);
+          const label = document.createElement('span');
+          label.textContent = item.area || 'Approximate pickup area';
+          marker.bindTooltip(label);
+        } else {
+          marker.bindPopup(popupFor(item, navigate), { maxWidth: 220, offset: [0, -13] });
+          marker.on('click', () => onSelect(item.id, true));
+        }
+        markers.current.set(item.id, marker);
+        bounds.current.extend(point);
+      });
+    }
+    fit();
+    return () => { layer.remove(); markers.current.clear(); };
+  }, [listings, single, onSelect, hasPoints, navigate]);
+
+  useEffect(() => {
+    for (const [id, marker] of markers.current) marker.getElement()?.classList.toggle('selected', id === selected);
+    if (selected == null) {
+      map.current?.closePopup();
+      return;
+    }
+    const marker = markers.current.get(selected);
+    if (marker && !marker.isPopupOpen()) {
+      map.current.panInside(marker.getLatLng(), { padding: [24, 24], animate: false });
+      marker.openPopup();
+    }
+  }, [selected, listings]);
+
+  if (!hasPoints) return <p className="map-empty muted">Approximate map location is unavailable{single ? ' for this listing.' : ' for these results.'}</p>;
+  return <div className="map-frame">
+    {!single && <div className="map-controls">
+      <span className="map-legend"><i /> Donation <i /> Sale</span>
+      <button type="button" className="secondary" onClick={fit}>{saved ? 'Fit All Markers' : 'Fit to Results'}</button>
+    </div>}
+    <div className="map" ref={element} role="region" aria-label="Map of approximate pickup locations" />
+    {tilesFailed && <p className="map-tile-notice muted" role="status">Map background unavailable. Pickup markers are still available.</p>}
+  </div>;
+}
+
+export function ListingViews({ view, onChange }) {
+  return <div className="view-toggle" aria-label="Results view">
+    {['grid', 'list', 'map'].map(value => <button key={value} type="button" className="secondary"
+      aria-label={value + ' view'} title={value + ' view'} aria-pressed={view === value} onClick={() => onChange(value)}>
+      <Icon name={value} size={18} />
+    </button>)}
+  </div>;
+}
+
+export function ResultsMap({ listings, now, onSavedChange, saved = false }) {
+  const [selected, setSelected] = useState(null);
+  const [mobileResults, setMobileResults] = useState(false);
+  const select = useCallback((id, fromMarker) => {
+    setSelected(id);
+    if (fromMarker && window.matchMedia('(min-width: 821px)').matches)
+      document.getElementById('map-result-' + id)?.scrollIntoView({ block: 'nearest', behavior: 'instant' });
+  }, []);
+  const selectedId = listings.some(item => item.id === selected) ? selected : null;
+  return <section className={'map-workspace' + (mobileResults ? ' showing-results' : '')} aria-label={saved ? 'Saved food map' : 'Marketplace map'}>
+    <button type="button" className="secondary map-mobile-toggle" onClick={() => setMobileResults(value => !value)}>
+      {mobileResults ? 'Show map' : 'Show results'}
+    </button>
+    <div className="map-result-list">
+      {listings.map(item => <div key={item.id} id={'map-result-' + item.id} className={selectedId === item.id ? 'map-result selected' : 'map-result'}>
+        <ListingCard listing={item} now={now} onSavedChange={onSavedChange} />
+        {publicPoint(item) && <button type="button" className="secondary map-select" aria-pressed={selectedId === item.id} onClick={() => {
+          select(item.id, false);
+          setMobileResults(false);
+        }}>Show on map</button>}
+      </div>)}
+    </div>
+    <ListingMap listings={listings} selected={selectedId} onSelect={select} saved={saved} />
+  </section>;
+}
+
+export function FoodSearch({ query = '', onSearch }) {
+  const [value, setValue] = useState(query);
+  useEffect(() => setValue(query), [query]);
+  return <form className="food-search" role="search" onSubmit={event => {
+    event.preventDefault();
+    onSearch(value.trim());
+  }}>
+    <Icon name="search" size={20} />
+    <input type="text" name="q" aria-label="Search food" maxLength="80" placeholder="Search food" value={value} onChange={event => setValue(event.target.value)} />
+    {value && <button type="button" className="clear-search" title="Clear search" aria-label="Clear search" onClick={() => { setValue(''); onSearch(''); }}><Icon name="close" size={16} /></button>}
+    <button type="submit">Search</button>
+  </form>;
+}
+
+const types = [['', 'All food'], ['donation', 'Free donations'], ['sale', 'For sale']];
+const diets = [['', 'Any diet'], ['vegetarian', 'Vegetarian'], ['vegan', 'Vegan'],
+  ['non-vegetarian', 'Non-vegetarian'], ['unspecified', 'Unspecified']];
+const filterKeys = ['category', 'type', 'diet', 'area', 'minPrice', 'maxPrice', 'nearby', 'km', 'expiresWithin'];
+
+function FilterChoices({ name, options, selected }) {
+  return <div className="filter-choices">{options.map(([value, label]) => <label key={value}>
+    <input type="radio" name={name} value={value} defaultChecked={selected === value} />{label}
+  </label>)}</div>;
+}
+
+function AdvancedFilters({ params, formId, onApply, onReset }) {
+  const [type, setType] = useState(params.get('type') || '');
+  const [near, setNear] = useState(params.get('nearby') === '1');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  async function apply(event) {
+    event.preventDefault();
+    const values = new FormData(event.currentTarget);
+    if (values.get('minPrice') && values.get('maxPrice') && Number(values.get('minPrice')) > Number(values.get('maxPrice'))) {
+      setError('Maximum price must be at least the minimum price.');
+      return;
+    }
+    setBusy(true);
+    setError('');
+    try { await onApply(values); }
+    catch (failure) { setError(failure.message); }
+    finally { setBusy(false); }
+  }
+  return <>
+    <form id={formId} className="filter-body" onSubmit={apply}>
+      <fieldset><legend>Category</legend><FilterChoices name="category" selected={params.get('category') || ''}
+        options={[[ '', 'All categories'], ...categories.map(value => [value, value === 'Produce' ? 'Fruits and vegetables' : value])]} /></fieldset>
+      <fieldset onChange={event => setType(event.target.value)}><legend>Listing type</legend>
+        <FilterChoices name="type" selected={type} options={types} /></fieldset>
+      <fieldset><legend>Dietary preferences</legend><FilterChoices name="diet" selected={params.get('diet') || ''} options={diets} /></fieldset>
+      {type === 'sale' && <fieldset><legend>Price range</legend><div className="filter-price">
+        <label>Min price (INR)<input name="minPrice" type="number" min="0" max="100000" step=".01" defaultValue={params.get('minPrice') || ''} /></label>
+        <label>Max price (INR)<input name="maxPrice" type="number" min="0" max="100000" step=".01" defaultValue={params.get('maxPrice') || ''} /></label>
+      </div></fieldset>}
+      <fieldset><legend>Location and distance</legend>
+        <label className="check-label"><input type="checkbox" name="nearby" value="1" checked={near} onChange={event => setNear(event.target.checked)} /> Nearby discovery</label>
+        <p className="muted filter-hint">Nearby uses your browser location. You may be asked for permission when you apply.</p>
+        {near ? <label>Distance radius<select name="km" defaultValue={params.get('km') || '10'}>
+          {[5, 10, 25, 50].map(km => <option key={km} value={km}>{km} km</option>)}
+        </select></label> : <label>Pickup area<input name="area" maxLength="80" placeholder="Neighbourhood or city" defaultValue={params.get('area') || ''} /></label>}
+      </fieldset>
+      <fieldset><legend>Availability</legend><FilterChoices name="expiresWithin" selected={params.get('expiresWithin') ? '24' : ''}
+        options={[[ '', 'Available now'], ['24', 'Expiring soon']]} /></fieldset>
+    </form>
+    <div className="filter-footer">
+      {error && <p role="alert" className="notice error">{error}</p>}
+      <div className="actions"><button className="secondary" type="button" disabled={busy} onClick={onReset}>Reset all</button>
+        <button type="submit" form={formId} disabled={busy}>{busy ? 'Applying…' : 'Apply filters'}</button></div>
+    </div>
+  </>;
+}
+
+export function Browse({ nearby, setNearby }) {
+  const [params, setParams] = useSearchParams();
+  const [geoError, setGeoError] = useState('');
+  const [locating, setLocating] = useState(false);
+  const view = params.get('view') || 'grid';
+  const drawer = useRef(null);
+  const filterButton = useRef(null);
+  const [drawerVersion, setDrawerVersion] = useState(0);
+  const [recent] = useState(recentListings);
+  const usingNearby = !!nearby && params.get('nearby') === '1';
+  const query = new URLSearchParams(params);
+  const page = Number(params.get('page')) || 1;
+  const type = params.get('type');
+  const expiring = params.get('expiresWithin');
+  query.delete('nearby');
+  query.delete('view');
+  query.delete('lat');
+  query.delete('lng');
+  if (usingNearby) {
+    query.set('lat', nearby.lat);
+    query.set('lng', nearby.lng);
+  } else {
+    query.delete('km');
+    if (query.get('sort') === 'distance') query.delete('sort');
+  }
+  const { data, error, reload } = useResource('/listings?' + query);
+  const now = useClock();
+  const expired = data?.listings.filter(item => Date.parse(item.expiresAt) <= now).length;
+  const active = useMemo(() => data?.listings.filter(item => Date.parse(item.expiresAt) > Date.now()), [data, expired]);
+  const category = params.get('category') === 'Produce' ? 'Fruits and vegetables' : params.get('category');
+  const selected = [
+    [category, ['category']], [types.find(([key]) => key === type)?.[1], ['type']],
+    [diets.find(([key]) => key && key === params.get('diet'))?.[1], ['diet']],
+    [params.get('area'), ['area']], [minMaxLabel(params), ['minPrice', 'maxPrice']],
+    [params.has('nearby') && (usingNearby ? 'Within ' + (params.get('km') || 10) + ' km' : 'Nearby · location needed'), ['nearby', 'km']],
+    [expiring && 'Expiring soon', ['expiresWithin']],
+  ].filter(([label]) => label);
+
+
+  function update(changes, remove = []) {
+    const next = new URLSearchParams(params);
+    for (const key of [...remove, 'page']) next.delete(key);
+    for (const [key, value] of Object.entries(changes)) {
+      if (value) next.set(key, value);
+      else next.delete(key);
+    }
+    setParams(next);
+  }
+
+  function setType(value) {
+    update({ type: value }, value === 'sale' ? [] : ['minPrice', 'maxPrice']);
+  }
+
+  async function apply(values) {
+    const openDrawer = drawer.current;
+    const changes = Object.fromEntries([...values].map(([key, value]) => [key, value.trim()]));
+    if (changes.nearby && !nearby) setNearby(await position());
+    if (!openDrawer?.open) return;
+    if (!changes.nearby && params.get('sort') === 'distance') changes.sort = '';
+    update(changes, filterKeys);
+    openDrawer.close();
+  }
+
+  function reset() {
+    update(params.get('sort') === 'distance' ? { sort: '' } : {}, filterKeys);
+    setGeoError('');
+    drawer.current.close();
+  }
+
+  function removeFilter(keys) {
+    if (keys.includes('type')) keys = [...keys, 'minPrice', 'maxPrice'];
+    update(keys.includes('nearby') && params.get('sort') === 'distance' ? { sort: '' } : {}, keys);
+  }
+
+  async function useNearby() {
+    setGeoError('');
+    if (usingNearby) {
+      update({ nearby: '', sort: params.get('sort') === 'distance' ? '' : params.get('sort'), km: '' });
+      return;
+    }
+    setLocating(true);
+    try {
+      setNearby(nearby || await position());
+      update({ nearby: '1', area: '', sort: 'distance' });
+    } catch (failure) {
+      setGeoError(failure.message);
+    } finally {
+      setLocating(false);
+    }
+  }
+
+  return <>
+    <div className="browse-heading"><h1>Explore food &amp; groceries</h1>
+      <p className="muted">Find donations and surplus food for local pickup.</p>
+    </div>
+    <section className="browse-controls" aria-label="Find food">
+      <div className="market-tools browse-tools">
+        <details className="market-location">
+          <summary><Icon name="location" /><span>{params.get('area') || (usingNearby ? 'Near me' : 'Pickup area')}</span><Icon name="chevron" size={16} /></summary>
+          <div className="panel market-location-panel"><form className="fields" onSubmit={event => {
+            event.preventDefault();
+            const area = new FormData(event.currentTarget).get('area').trim();
+            update({ area, nearby: '', km: '', sort: query.get('sort') === 'distance' ? '' : query.get('sort') });
+            event.currentTarget.closest('details').open = false;
+          }}>
+            <label>Pickup area<input name="area" maxLength="80" defaultValue={params.get('area') || ''} /></label>
+            <button>Set area</button>
+          </form></div>
+        </details>
+        <FoodSearch query={params.get('q') || ''} onSearch={q => update({ q })} />
+        <button ref={filterButton} type="button" className="secondary filter-toggle" aria-haspopup="dialog" aria-controls="advanced-filters" onClick={() => {
+          setDrawerVersion(version => version + 1);
+          drawer.current.showModal();
+        }}><Icon name="filter" size={16} /> Filters {selected.length > 0 && <span className="filter-count">{selected.length}</span>}</button>
+      </div>
+      <div className="quick-filters" aria-label="Quick filters">
+        <button type="button" className="secondary" aria-pressed={!type && !expiring && !usingNearby} onClick={() => update({ type: '', nearby: '', sort: '', expiresWithin: '' }, ['minPrice', 'maxPrice', 'km'])}>All food</button>
+        <button type="button" className="secondary" aria-pressed={type === 'donation'} onClick={() => setType(type === 'donation' ? '' : 'donation')}>Free donations</button>
+        <button type="button" className="secondary" aria-pressed={type === 'sale'} onClick={() => setType(type === 'sale' ? '' : 'sale')}>For sale</button>
+        <button id="nearby" type="button" className="secondary" aria-pressed={usingNearby} disabled={locating} onClick={useNearby}>{locating ? 'Locating…' : 'Nearby'}</button>
+        <button type="button" className="secondary" aria-pressed={!!expiring} onClick={() => update({ expiresWithin: expiring ? '' : '24', sort: expiring ? '' : 'expiry' })}>Expiring soon</button>
+      </div>
+      {params.get('nearby') === '1' && !nearby && <p className="muted">Turn on Nearby to restore the distance filter.</p>}
+      {geoError && <p className="notice error" role="alert">{geoError}</p>}
+      <dialog ref={drawer} id="advanced-filters" className="filter-drawer" aria-labelledby="filter-title"
+        onClick={event => { if (event.target === event.currentTarget) drawer.current.close(); }}
+        onClose={() => filterButton.current?.focus({ preventScroll: true })}>
+        <div className="filter-drawer-inner">
+          <header><h2 id="filter-title">Filters</h2><button type="button" className="secondary" aria-label="Close filters" onClick={() => drawer.current.close()}><Icon name="close" /></button></header>
+          <AdvancedFilters key={drawerVersion} formId="filter-draft" params={params} onApply={apply} onReset={reset} />
+        </div>
+      </dialog>
+    </section>
+    <div className="results-toolbar">
+      <div>
+        <p role="status">{active ? active.length + (active.length === 1 ? ' listing' : ' listings') + (page > 1 || data.hasNext ? ' on this page' : ' available') : !error ? 'Loading listings…' : 'Listings unavailable'}</p>
+      </div>
+      <div className="actions">
+        <label className="sort-control">Sort <select aria-label="Sort results" value={query.get('sort') || (usingNearby ? 'distance' : 'newest')} onChange={event => update({ sort: event.target.value })}>
+          <option value="newest">Newest</option><option value="expiry">Expiring first</option><option value="price">Lowest price</option>
+          {usingNearby && <option value="distance">Nearest</option>}
+        </select></label>
+        <ListingViews view={view} onChange={value => {
+          const next = new URLSearchParams(params);
+          if (value === 'grid') next.delete('view');
+          else next.set('view', value);
+          setParams(next, { replace: true });
+        }} />
+      </div>
+    </div>
+    {selected.length > 0 && <div className="filter-chips" aria-label="Active filters">
+      {selected.map(([label, keys]) => <button key={keys[0]} type="button" className="secondary" aria-label={'Remove ' + label + ' filter'} onClick={() => removeFilter(keys)}>{keys[0] === 'category' && <CategoryIcon name={params.get('category')} size={16} />}{label}<Icon name="close" size={14} /></button>)}
+      <button type="button" className="clear-filters" onClick={reset}>Clear all</button>
+    </div>}
+    {error && <p className="notice error" role="alert">{error} <button className="secondary" onClick={reload}>Retry</button></p>}
+    {active?.length === 0 && <p>No available listings match this search. Try a different area or <button type="button" className="secondary" onClick={() => { setParams({}); setGeoError(''); }}>clear the search</button>.</p>}
+    {active?.length > 0 && (view === 'map' ? <ResultsMap listings={active} now={now} /> :
+      <div className={view === 'list' ? 'listing-rows' : 'cards'}>{active.map(listing => <ListingCard key={listing.id} listing={listing} now={now} />)}</div>)}
+    {data && (page > 1 || data.hasNext) && <div className="actions">
+      <button className="secondary" disabled={page === 1} onClick={() => setParams({ ...Object.fromEntries(params), page: page - 1 })}>Previous</button>
+      <span>Page {page}</span>
+      <button className="secondary" disabled={!data.hasNext} onClick={() => setParams({ ...Object.fromEntries(params), page: page + 1 })}>Next</button>
+    </div>}
+    {view !== 'map' && recent.length > 0 && <section className="dashboard-section"><h2>Recently viewed</h2><div className="actions">
+      {recent.map(item => <Link key={item.id} to={'/listings/' + item.id}>{item.name}</Link>)}
+    </div></section>}
+  </>;
+}
+
+function minMaxLabel(params) {
+  const min = params.get('minPrice');
+  const max = params.get('maxPrice');
+  if (min && max) return money(Number(min)) + ' to ' + money(Number(max));
+  if (min) return 'From ' + money(Number(min));
+  if (max) return 'Up to ' + money(Number(max));
+  return '';
+}
+
+export function ListingDetails() {
+  const { id } = useParams();
+  return <ListingPage key={id} id={id} />;
+}
+
+function ListingPage({ id }) {
+  const [params] = useSearchParams();
+  const largeMap = params.get('view') === 'map';
+  const { data: publicListing, error } = useResource('/listings/' + id);
+  const { user } = useAuth();
+  const mayRequest = receivers.includes(user?.role);
+  const canOwn = owners.includes(user?.role);
+  const owned = useResource(canOwn && error ? '/listings/mine' : null);
+  const requests = useResource(mayRequest ? '/requests/mine' : null);
+  const [submitted, setSubmitted] = useState(null);
+  const request = requests.data?.find(item => item.listingId === id) || submitted;
+  const listing = publicListing || owned.data?.find(item => item.id === id);
+  const mapListings = useMemo(() => listing ? [listing] : [], [listing]);
+  const related = useResource(listing?.category ? '/listings?' + new URLSearchParams({ category: listing.category }) : null);
+  const now = useClock();
+  const [failure, setFailure] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [share, setShare] = useState('');
+  const url = '/listings/' + id;
+  useEffect(() => {
+    if (!publicListing) return;
+    const recent = recentListings().filter(item => item.id !== id).slice(0, 4);
+    try { localStorage.setItem(recentKey, JSON.stringify([{ id, name: publicListing.name }, ...recent])); }
+    catch { /* Browsing works without local storage. */ }
+  }, [publicListing, id]);
+
+  async function sendRequest() {
+    setBusy(true);
+    setFailure('');
+    try {
+      setSubmitted(await api('/requests', { method: 'POST', body: { listingId: id } }));
+      requests.reload();
+    } catch (error) { setFailure(error.message); requests.reload(); }
+    finally { setBusy(false); }
+  }
+
+  const owner = !!user && listing?.ownerId === user.id;
+  const available = listing?.status === 'available' && Date.parse(listing.expiresAt) > now;
+  let actions;
+  if (owner) actions = <>
+    {available && canOwn && <Link className="button" to={url + '/edit'}>Edit listing</Link>}
+    <Link className={available ? 'button secondary' : 'button'} to="/incoming">View incoming requests</Link>
+  </>;
+  else if (request) actions = <>
+    <Link className="button" to={'/requests?status=' + request.status + '#request-' + request.id}>{request.status === 'approved' ? 'View pickup details' : 'View request'}</Link>
+    {request.status === 'approved' && <Link className="button secondary with-icon" to={'/chat/' + request.id}><Icon name="chat" size={16} /> Open chat</Link>}
+  </>;
+  else if (!available) actions = <Link className="button secondary" to="/browse">Find available food</Link>;
+  else if (!user) actions = <Link className="button" to="/login" state={{ from: url }}>Sign in to request</Link>;
+  else if (!mayRequest) actions = <p className="muted">Donor, receiver and NGO accounts can request food.</p>;
+  else if (requests.error) actions = <p role="alert">Could not check your requests. <button className="secondary" onClick={requests.reload}>Retry</button></p>;
+  else actions = <button disabled={busy || !requests.data} onClick={sendRequest}>{busy ? 'Sending request' : listing.type === 'sale' ? 'Request to buy' : 'Request food'}</button>;
+
+  const back = <Link className="back-link with-icon" to="/browse"><Icon name="arrowLeft" size={16} /> Explore food</Link>;
+  if (!listing) {
+    if (!error || (canOwn && !owned.error && !owned.data) || (mayRequest && !requests.error && !requests.data)) return <p role="status">Loading listing...</p>;
+    return <section className="listing-page">{back}<div className="panel listing-unavailable"><h1>{request?.listingName || 'Listing unavailable'}</h1>
+      <p>{error}</p>{request && <p className="listing-request-state">Request status: {request.status}</p>}
+      <div className="actions">{actions}</div></div></section>;
+  }
+  const foodDetails = [
+    ['Diet', listing.diet === 'unspecified' ? '' : listing.diet], ['Ingredients', listing.ingredients],
+    ['Allergens', listing.allergens], ['Storage', listing.storage], ['Prepared at', listing.preparedAt && formatDate(listing.preparedAt)],
+  ].filter(([, value]) => value);
+  const pickupMap = <section className={'listing-location' + (largeMap ? ' large-map' : '')}>
+    <div className="heading"><div><h2>Approximate pickup location</h2><p className="muted">{listing.area}</p></div>
+      {publicPoint(listing) && <Link className="button secondary" to={largeMap ? url : url + '?view=map'}>
+        <Icon name={largeMap ? 'arrowLeft' : 'map'} size={16} /> {largeMap ? 'Back to listing' : 'Open Larger Map'}
+      </Link>}
+    </div>
+    <ListingMap listings={mapListings} single />
+    <p className="muted">The exact address is shared privately after approval.</p>
+  </section>;
+  if (largeMap) return <section className="listing-page"><h1>{listing.name}</h1>{pickupMap}</section>;
+  const similar = related.data?.listings.filter(item => item.id !== id && Date.parse(item.expiresAt) > now).slice(0, 3);
+  return <section className="listing-page">{back}
+    <div className="listing-layout">
+      <header className="listing-title"><p className="listing-kind">{[listing.category, listing.type === 'sale' ? 'Surplus sale' : listing.type === 'donation' ? 'Donation' : ''].filter(Boolean).join(' / ')}</p>
+        <h1>{listing.name}</h1>
+        <small className="record-reference">Listing {id}</small>
+      </header>
+      <aside className="listing-purchase" aria-label="Request and pickup">
+        <p className="listing-offer detail-offer"><strong>{listing.type === 'sale' ? money(listing.price) : 'Free donation'}</strong>{listing.quantity != null && <span>{foodQuantity(listing.quantity, listing.unit)}</span>}</p>
+        <Expiry date={listing.expiresAt} now={now} />
+        {!available && <p className="muted">This listing is no longer available to request.</p>}
+        {request && <p className="listing-request-state" role="status">Request status: {request.status} <span className="record-reference">Request #{request.id}</span></p>}
+        {failure && <p className="notice error" role="alert">{failure}</p>}
+        <div className="actions listing-cta">{actions}{available && !owner && <SaveButton id={id} name={listing.name} />}</div>
+        <dl className="listing-pickup">
+          {listing.area && <div><dt><Icon name="location" size={16} /> Pickup area</dt><dd>{listing.area}</dd></div>}
+          {listing.pickupWindow && <div><dt><Icon name="clock" size={16} /> Pickup window</dt><dd>{listing.pickupWindow}</dd></div>}
+          {listing.ownerName && <div><dt><Icon name="user" size={16} /> Shared by</dt><dd>{listing.ownerName}{listing.donorKind && ' / ' + listing.donorKind}</dd></div>}
+        </dl>
+
+      </aside>
+      <div className="listing-story">
+        <ListingPhoto key={listing.imageUrl} listing={listing} className="listing-feature-photo" />
+        {listing.samplePhoto && <small className="muted sample-photo-note">AI-generated photograph for this demo listing.</small>}
+        {listing.description && <section><h2>About this listing</h2><p>{listing.description}</p></section>}
+        {foodDetails.length > 0 && <section><h2>Food information</h2><dl>{foodDetails.map(([label, value]) =>
+          <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl></section>}
+        {pickupMap}
+        <section><h2>Food safety and listing actions</h2>
+          <p><Link to="/help#safety">Food safety guidance</Link></p>
+          <div className="actions">
+          {listing.status !== 'withdrawn' && (user ? !owner && <ReportListing id={id} /> : <Link to="/login" state={{ from: url }}>Sign in to report</Link>)}
+          {available && <button type="button" className="secondary" onClick={async () => {
+            const link = window.location.origin + url;
+            try { await navigator.clipboard.writeText(link); setShare('copied'); }
+            catch { setShare(link); }
+          }}>Copy public link</button>}
+          </div>
+          {share === 'copied' && <p role="status">Listing link copied.</p>}
+          {share.startsWith('http') && <label>Public link<input readOnly value={share} onFocus={event => event.target.select()} /></label>}
+        </section>
+      </div>
+    </div>
+    {similar?.length > 0 && <section className="similar-listings"><h2>Similar listings</h2><div className="cards">
+      {similar.map(item => <ListingCard key={item.id} listing={item} now={now} />)}
+    </div></section>}
+  </section>;
+}
+
+function ReportListing({ id }) {
+  const dialog = useRef(null);
+  const button = useRef(null);
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState('');
+  const [error, setError] = useState('');
+  async function report(event) {
+    event.preventDefault();
+    setBusy(true);
+    setError('');
+    const body = Object.fromEntries(new FormData(event.currentTarget));
+    try {
+      const result = await api('/account/reports', { method: 'POST', body: { ...body, listingId: id } });
+      setResult('Report #' + result.id + ' submitted for review.');
+    } catch (failure) {
+      setError(failure.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return <>
+    <button ref={button} type="button" className="secondary with-icon" aria-haspopup="dialog" onClick={() => dialog.current.showModal()}>
+      <Icon name="flag" size={16} /> Report listing
+    </button>
+    <dialog ref={dialog} className="report-dialog" aria-labelledby="report-title" onClose={() => button.current.focus()}
+      onClick={event => { if (event.target === event.currentTarget && !busy) dialog.current.close(); }}
+      onCancel={event => { if (busy) event.preventDefault(); }}>
+      <div><h2 id="report-title">Report listing</h2>
+    {result ? <><p role="status">{result}</p><button type="button" onClick={() => dialog.current.close()}>Done</button></> : <form className="fields" onSubmit={report}>
+      <label>Reason<select name="reason" required defaultValue=""><option value="">Choose a reason</option>
+        <option value="misleading">Misleading information</option><option value="inappropriate">Inappropriate content</option>
+        <option value="unsafe food">Suspected unsafe food</option><option value="incorrect category">Incorrect category</option><option value="other">Other concern</option>
+      </select></label>
+      <label>Additional details <small>(optional)</small><textarea name="notes" rows="2" maxLength="350" /></label>
+      {error && <p className="notice error" role="alert">{error}</p>}
+      <div className="actions"><button type="button" className="secondary" disabled={busy} onClick={() => dialog.current.close()}>Cancel</button>
+        <button disabled={busy}>{busy ? 'Submitting…' : 'Submit report'}</button></div>
+    </form>}
+    </div></dialog>
+  </>;
+}
+
+function Camera({ preview, setPhoto, existing }) {
+  const [open, setOpen] = useState(false);
+  const [ready, setReady] = useState(false);
+  const [facing, setFacing] = useState('environment');
+  const [error, setError] = useState('');
+  const video = useRef(null);
+  useEffect(() => {
+    if (!open) return;
+    let closed = false;
+    let stream;
+    const element = video.current;
+    async function start() {
+      try {
+        if (!window.isSecureContext) throw new Error('Open Grably on localhost or HTTPS to use the camera.');
+        if (!navigator.mediaDevices?.getUserMedia) throw new Error('This browser does not support live camera access.');
+        stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: facing } } });
+        if (closed) stream.getTracks().forEach(track => track.stop());
+        else element.srcObject = stream;
+      } catch (failure) {
+        if (closed) return;
+        const messages = {
+          NotAllowedError: 'Camera permission was denied. Allow camera access in your browser and try again.',
+          NotFoundError: 'No camera was found. Connect a camera or use a device with one.',
+          NotReadableError: 'The camera is busy. Close other apps using it and try again.',
+        };
+        setError(messages[failure.name] || failure.message || 'Could not open the camera.');
+      }
+    }
+    start();
+    return () => {
+      closed = true;
+      if (stream) stream.getTracks().forEach(track => track.stop());
+      element.srcObject = null;
+    };
+  }, [open, facing]);
+
+  function takePhoto() {
+    const element = video.current;
+    if (!element.videoWidth || !element.videoHeight) return;
+    const canvas = document.createElement('canvas');
+    const scale = Math.min(1, 1280 / Math.max(element.videoWidth, element.videoHeight));
+    canvas.width = Math.round(element.videoWidth * scale);
+    canvas.height = Math.round(element.videoHeight * scale);
+    canvas.getContext('2d').drawImage(element, 0, 0, canvas.width, canvas.height);
+    canvas.toBlob(blob => {
+      if (video.current !== element) return;
+      if (!blob) return setError('Could not capture a photo. Try again.');
+      setPhoto(blob);
+      setOpen(false);
+    }, 'image/jpeg', 0.85);
+  }
+
+  return <div className="camera editor-camera">
+    <h3>Food photo</h3>
+    {error && <p className="notice error" role="alert">{error}</p>}
+    {open ? <>
+      <video ref={video} onLoadedData={() => setReady(true)} muted autoPlay playsInline hidden={!!error} aria-label="Live camera preview" />
+      {!ready && !error && <p role="status">Waiting for camera access…</p>}
+      <div className="actions">
+        <button type="button" onClick={takePhoto} disabled={!ready || !!error}>Capture Photo</button>
+        <button type="button" className="secondary" onClick={() => {
+          setReady(false); setError(''); setFacing(value => value === 'environment' ? 'user' : 'environment');
+        }}>Switch camera</button>
+        <button type="button" className="secondary" onClick={() => { setOpen(false); setError(''); }}>Close camera</button>
+      </div>
+    </> : <>
+      {preview || existing ? <img src={preview || existing} alt={preview ? 'Captured food preview' : 'Current listing photo'} /> :
+        <p className="muted">Use your camera to show the actual food and its condition.</p>}
+      <button type="button" className="secondary with-icon" onClick={() => { setError(''); setReady(false); setOpen(true); }}>
+        <Icon name="camera" />{preview ? 'Retake Photo' : existing ? 'Replace photo with camera' : 'Open Camera'}
+      </button>
+    </>}
+  </div>;
+}
+
+const listingSteps = ['Food details', 'Photo & availability', 'Pickup', 'Review & publish'];
+
+function ListingEditor({ listing, eventId, initialType = 'donation' }) {
+  const [step, setStep] = useState(0);
+  const [type, setType] = useState(listing?.type || initialType);
+  const [category, setCategory] = useState(listing?.category || categories[0]);
+  const [area, setArea] = useState(listing?.area || (demoMode ? 'Chandigarh' : ''));
+  const [photo, setPhoto] = useState(null);
+  const [photoUrl, setPhotoUrl] = useState('');
+  const [coordinates, setCoordinates] = useState(null);
+  const [review, setReview] = useState(null);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [locating, setLocating] = useState(false);
+  const heading = useRef(null);
+  const navigate = useNavigate();
+  const title = listing ? 'Edit listing' : eventId ? 'Donate event leftovers' : type === 'sale' ? 'Sell Food' : 'Donate Food';
+  const point = demoMode ? demoAreaLocations[area] : coordinates
+    ? [Math.round(coordinates.lng * 50) / 50, Math.round(coordinates.lat * 50) / 50] : listing?.location?.coordinates;
+  const mapItem = useMemo(() => [{ area, location: { coordinates: point } }], [area, point?.[0], point?.[1]]);
+
+  useEffect(() => {
+    if (!photo) return;
+    const url = URL.createObjectURL(photo);
+    setPhotoUrl(url);
+    return () => URL.revokeObjectURL(url);
+  }, [photo]);
+
+  function move(next) {
+    setError('');
+    setStep(next);
+    window.scrollTo({ top: 0, behavior: 'instant' });
+    requestAnimationFrame(() => heading.current?.focus({ preventScroll: true }));
+  }
+
+  function validate(form, values) {
+    const fields = form.querySelectorAll('[data-step="' + step + '"] input, [data-step="' + step + '"] select, [data-step="' + step + '"] textarea');
+    for (const field of fields) {
+      if (!field.reportValidity()) return false;
+      if (field.required && !field.value.trim()) {
+        field.focus();
+        setError('Complete the required fields before continuing.');
+        return false;
+      }
+    }
+    if (step === 1 && !listing && !photo) {
+      setError('Capture a food photo before continuing.');
+      return false;
+    }
+    if ((step === 1 || step === 3) && !(Date.parse(values.get('expiresAt')) > Date.now())) {
+      setError('Choose an expiry date and time in the future.');
+      return false;
+    }
+    if (step === 1 && Date.parse(values.get('preparedAt')) > Date.now()) {
+      setError('Preparation time cannot be in the future.');
+      return false;
+    }
+    if (step === 2 && !demoMode && photo && !coordinates) {
+      setError('Use your current location to add the approximate pickup marker.');
+      return false;
+    }
+    return true;
+  }
+
+  async function locate() {
+    setError('');
+    setLocating(true);
+    try { setCoordinates(await position()); }
+    catch (failure) { setError(failure.message); }
+    finally { setLocating(false); }
+  }
+
+  async function save(event) {
+    event.preventDefault();
+    if (busy || locating) return;
+    const element = event.currentTarget;
+    const form = new FormData(element);
+    setError('');
+    if (!validate(element, form)) return;
+    if (step < 3) {
+      if (step === 2) {
+        form.delete('pickupAddress');
+        setReview(Object.fromEntries(form));
+      }
+      move(step + 1);
+      return;
+    }
+    if (!listing && !photo) return setError('Capture a food photo before publishing.');
+    form.set('expiresAt', new Date(form.get('expiresAt')).toISOString());
+    if (eventId) form.set('eventId', eventId);
+    setBusy(true);
+    try {
+      if (form.get('preparedAt')) form.set('preparedAt', new Date(form.get('preparedAt')).toISOString());
+      if (photo) {
+        if (!demoMode) {
+          form.set('lat', coordinates.lat);
+          form.set('lng', coordinates.lng);
+        }
+        form.set('photo', photo, 'capture.jpg');
+      }
+      await api('/listings' + (listing ? '/' + listing.id : ''), { method: listing ? 'PATCH' : 'POST', body: form });
+      navigate('/listings/manage', { state: { message: listing ? 'Listing updated.' : 'Listing published.' } });
+    } catch (failure) {
+      setError(failure.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <section className="guided-editor">
+    <Link className="back-link with-icon" to={eventId ? '/events/mine' : '/listings/manage'}><Icon name="arrowLeft" size={16} />
+      {eventId ? 'My Events' : 'My Listings'}
+    </Link>
+    <h1>{title}</h1>
+    <ol className="editor-progress" aria-label="Listing progress">
+      {listingSteps.map((label, index) => <li key={label} aria-current={index === step ? 'step' : undefined}
+        className={index < step ? 'complete' : ''}><span>{index + 1}</span><span>{label}</span></li>)}
+    </ol>
+    <form className="fields" noValidate onSubmit={save}>
+      <h2 ref={heading} tabIndex={-1}>{listingSteps[step]}</h2>
+      <div className="fields editor-step" data-step="0" hidden={step !== 0}>
+        <div className="fields two">
+          <label>Product name<input name="name" maxLength="100" placeholder="E.g. Wholewheat bread" defaultValue={listing?.name} required /></label>
+          <label>Category<select name="category" value={category} onChange={event => setCategory(event.target.value)}>{categories.map(value => <option key={value}>{value}</option>)}</select></label>
+        </div>
+        <label>Description<textarea name="description" rows="3" maxLength="1000" placeholder="Describe the food and its condition" defaultValue={listing?.description} required /></label>
+        <div className="fields two">
+          <label>Listing type<select name="type" value={type} onChange={event => setType(event.target.value)}>
+            <option value="donation">Donation</option>{!eventId && !listing?.eventId && <option value="sale">Sale</option>}</select></label>
+          <label hidden={type !== 'sale'}>Total price (INR)<input name="price" type="number" min="0.01" max="100000" step="0.01"
+            defaultValue={listing?.price} required={type === 'sale'} disabled={type !== 'sale'} /></label>
+          <label>Quantity<input name="quantity" type="number" min="0.01" max="100000" step="0.01" defaultValue={listing?.quantity} required /></label>
+          <label>Unit<select name="unit" defaultValue={listing?.unit || 'servings'}>{units.map(unit => <option key={unit}>{unit}</option>)}</select></label>
+        </div>
+        <details open={!!(listing?.allergens || listing?.ingredients || (listing?.diet && listing.diet !== 'unspecified')) || undefined}>
+          <summary>Diet, ingredients and allergens</summary>
+          <div className="fields">
+            <div className="fields two">
+              <label>Diet <small className="muted">Optional</small><select name="diet" defaultValue={listing?.diet || 'unspecified'}>
+                <option value="unspecified">Unspecified</option><option value="vegetarian">Vegetarian</option>
+                <option value="vegan">Vegan</option><option value="non-vegetarian">Non-vegetarian</option>
+              </select></label>
+              <label>Known allergens <small className="muted">Optional</small><input name="allergens" maxLength="250" defaultValue={listing?.allergens} /></label>
+            </div>
+            <label>Ingredients <small className="muted">Optional</small><textarea name="ingredients" rows="2" maxLength="400" defaultValue={listing?.ingredients} /></label>
+          </div>
+        </details>
+      </div>
+      <div className="fields editor-step" data-step="1" hidden={step !== 1}>
+        {step === 1 && <Camera preview={photoUrl} setPhoto={setPhoto} existing={listing?.imageUrl} />}
+        <div className="fields two">
+          <label>Expires at<input name="expiresAt" type="datetime-local" defaultValue={localDate(listing?.expiresAt)} required /></label>
+          <label hidden={category !== 'Cooked food'}>Prepared at <small className="muted">Optional</small>
+            <input name="preparedAt" type="datetime-local" defaultValue={localDate(listing?.preparedAt)} disabled={category !== 'Cooked food'} />
+          </label>
+        </div>
+        <label>Storage instructions <small className="muted">Optional</small><input name="storage" maxLength="250" defaultValue={listing?.storage} /></label>
+        <Link to="/help#safety" target="_blank" rel="noreferrer">Food safety guidance</Link>
+      </div>
+      <div className="fields editor-step" data-step="2" hidden={step !== 2}>
+        {demoMode ? <label>Public pickup area<select name="area" value={area} onChange={event => setArea(event.target.value)}>
+          {Object.keys(demoAreaLocations).map(value => <option key={value}>{value}</option>)}
+        </select></label> : <>
+          <label>Public pickup area<input name="area" maxLength="100" placeholder="Neighbourhood or town" value={area} onChange={event => setArea(event.target.value)} required /></label>
+          {photo && <div><button type="button" className="secondary with-icon" onClick={locate} disabled={locating}>
+            <Icon name="location" size={16} />{locating ? 'Finding location…' : coordinates ? 'Update current location' : 'Use current location'}
+          </button></div>}
+        </>}
+        {step === 2 && <div><p className="muted">Public map preview · approximate location</p><ListingMap listings={mapItem} single /></div>}
+        {demoMode ? <p className="muted">Demo pickups use a fictional address shown only in the approved request.</p> :
+          <label>Private pickup address<input name="pickupAddress" maxLength="250" defaultValue={listing?.pickupAddress}
+            placeholder="Building, street and collection instructions" required /><small className="muted">Shared with the approved receiver only.</small></label>}
+        <label>Preferred pickup window <small className="muted">Optional</small><input name="pickupWindow" maxLength="120" placeholder="E.g. 5–7 pm today" defaultValue={listing?.pickupWindow} /></label>
+      </div>
+      {step === 3 && review && <article className="editor-review" aria-label="Listing preview">
+        {(photoUrl || listing?.imageUrl) && <img src={photoUrl || listing.imageUrl} alt={review.name} />}
+        <div><p className="listing-kind">{review.category}</p><h3>{review.name}</h3>
+          <p className="product-price">{review.type === 'sale' ? money(review.price) : 'Free donation'}</p>
+          <p>{review.description}</p>
+          <dl><div><dt>Quantity</dt><dd>{foodQuantity(review.quantity, review.unit)}</dd></div>
+            <div><dt>Expires</dt><dd>{formatDate(review.expiresAt)}</dd></div>
+            <div><dt>Public pickup area</dt><dd>{review.area}</dd></div>
+            {review.pickupWindow && <div><dt>Pickup window</dt><dd>{review.pickupWindow}</dd></div>}</dl>
+        </div>
+        <div className="review-map"><ListingMap listings={mapItem} single /></div>
+      </article>}
+      {error && <p className="notice error" role="alert">{error}</p>}
+      <div className="actions editor-actions">
+        {step > 0 && <button type="button" className="secondary" disabled={busy || locating} onClick={() => move(step - 1)}>Back</button>}
+        <button disabled={busy || locating}>{busy ? 'Saving…' : step < 3 ? 'Continue' : listing ? 'Save listing' : 'Publish listing'}</button>
+      </div>
+    </form>
+  </section>;
+}
+
+export function CreateListing() {
+  const [params] = useSearchParams();
+  const eventId = params.get('event') || '';
+  const type = !eventId && params.get('type') === 'sale' ? 'sale' : 'donation';
+  return <ListingEditor key={eventId + type} eventId={eventId} initialType={type} />;
+}
+
+export function EditListing() {
+  const { id } = useParams();
+  const { data, error } = useResource('/listings/mine');
+  if (!data) return <p role={error ? 'alert' : 'status'}>{error || 'Loading listing…'}</p>;
+  const listing = data.find(item => item.id === id && item.status === 'available');
+  return listing ? <ListingEditor key={id} listing={listing} /> : <p role="alert">This listing cannot be edited.</p>;
+}
+
+export function ManageListings() {
+  const { data, error, reload } = useResource('/listings/mine');
+  const incoming = useResource('/requests/incoming');
+  const location = useLocation();
+  const [params, setParams] = useSearchParams();
+  const [failure, setFailure] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState(location.state?.message || '');
+  const selected = params.get('status') || '';
+  const listings = selected ? data?.filter(item => item.status === selected) : data;
+
+  async function withdraw(id) {
+    setBusy(true);
+    setFailure('');
+    setMessage('');
+    try {
+      await api('/listings/' + id, { method: 'DELETE' });
+      setMessage('Listing withdrawn.');
+      reload();
+    } catch (error) {
+      setFailure(error.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <>
+    <div className="heading"><h1>My listings</h1><Link className="button" to="/listings/new">Create listing</Link></div>
+    <label className="status-filter">Status<select value={selected} onChange={event => setParams(event.target.value ? { status: event.target.value } : {})}>
+      <option value="">All listings</option><option value="available">Available</option><option value="reserved">Reserved</option>
+      <option value="collected">Collected</option><option value="expired">Expired</option><option value="withdrawn">Withdrawn</option>
+    </select></label>
+    {(error || failure) && <p className="notice error" role="alert">{error || failure}</p>}
+    {message && <p className="notice" role="status">{message}</p>}
+    {!data && !error && <p role="status">Loading listings…</p>}
+    {listings?.length === 0 && <div className="panel">{selected ? <p>No listings match this status. <Link to="/listings/manage">View all listings</Link></p> : <>
+      <p>You haven’t posted any food yet.</p><div className="actions">
+        <Link className="button" to="/listings/new?type=sale">Sell food</Link>
+        <Link className="button secondary" to="/listings/new?type=donation">Donate food</Link>
+      </div></>}</div>}
+    {listings?.map(item => <article className="panel record managed-listing" key={item.id}>
+      <div className="managed-identity"><ListingPhoto key={item.imageUrl} listing={item} lazy />
+        <div><h2>{item.name}</h2><small className="record-reference">Listing {item.id}</small>
+          <p className="muted">{item.type === 'sale' ? money(item.price) : 'Free donation'} · {foodQuantity(item.quantity, item.unit)}
+            {item.area && ' · ' + item.area}</p><small className="muted">Expires {formatDate(item.expiresAt)}</small>
+          {incoming.data && <p className="muted">{incoming.data.filter(request => request.listingId === item.id && request.status === 'pending').length} pending</p>}
+        </div>
+      </div>
+      <div className="actions">
+        <span className="badge listing-status">{item.status}</span>
+        {item.status !== 'withdrawn' && <Link className="button secondary" to={'/listings/' + item.id}>View listing</Link>}
+        {item.status === 'available' && <Link className="button secondary" to={'/listings/' + item.id + '/edit'}>Edit</Link>}
+        {item.status === 'available' && <ConfirmButton destructive disabled={busy} prompt="Withdraw this listing?" onConfirm={() => withdraw(item.id)}>Withdraw</ConfirmButton>}
+      </div>
+    </article>)}
+  </>;
+}

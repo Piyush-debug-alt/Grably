@@ -1,0 +1,61 @@
+name: Grably checks
+
+on: [push, pull_request]
+
+jobs:
+  integration:
+    runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: grably-ci-fixture
+          MYSQL_ROOT_HOST: "%"
+          MYSQL_DATABASE: grably_test
+        ports: ["3306:3306"]
+        options: >-
+          --health-cmd="mysqladmin ping --protocol=tcp -h 127.0.0.1"
+          --health-interval=5s --health-timeout=4s --health-retries=25
+      mongo:
+        image: mongo:7
+        ports: ["27017:27017"]
+        options: >-
+          --health-cmd="mongosh --quiet --eval 'db.adminCommand({ping:1}).ok'"
+          --health-interval=5s --health-timeout=5s --health-retries=20
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=5s --health-timeout=3s --health-retries=15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: |
+            backend/package-lock.json
+            frontend/package-lock.json
+      - run: npm ci
+        working-directory: backend
+      - run: npm test
+        working-directory: backend
+        env:
+          MYSQL_HOST: 127.0.0.1
+          MYSQL_DATABASE: grably_test
+          MYSQL_USER: root
+          MYSQL_PASSWORD: grably-ci-fixture
+          MONGO_URI: mongodb://127.0.0.1:27017/grably_test
+          REDIS_URL: redis://127.0.0.1:6379/3
+          TEST_REDIS: "true"
+      - run: npm ci
+        working-directory: frontend
+      - run: npm run build
+        working-directory: frontend
+      - run: docker compose --env-file backend/.env.example config --quiet
+        env:
+          MYSQL_PASSWORD: grably-compose-fixture
+          MYSQL_ROOT_PASSWORD: root-compose-fixture
+          JWT_SECRET: ci-only-fixture-jwt-secret-0123456789
+          LOCATION_SECRET: ci-only-fixture-location-secret-0123456789
