@@ -4,6 +4,7 @@
 .git
 .env
 **/.env
+**/.env.*
 backend/data
 backend/uploads
 backend/backup

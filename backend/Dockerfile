@@ -19,4 +19,5 @@ COPY frontend/public ./public
 RUN npm run build
 
 FROM api AS production
+ENV NODE_ENV=production
 COPY --from=frontend /app/dist /app/frontend/dist

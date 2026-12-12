@@ -15,6 +15,11 @@ CREATE TABLE IF NOT EXISTS revoked_sessions (
   INDEX (expires_at)
 ) ENGINE=InnoDB;
 
+CREATE TABLE IF NOT EXISTS demo_fixture_users (
+  user_id INT UNSIGNED PRIMARY KEY,
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+) ENGINE=InnoDB;
+
 CREATE TABLE IF NOT EXISTS profiles (
   user_id INT UNSIGNED PRIMARY KEY,
   organisation VARCHAR(100) NOT NULL DEFAULT '',

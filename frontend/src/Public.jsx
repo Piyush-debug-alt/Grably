@@ -1,23 +1,24 @@
 import { useEffect } from 'react';
 import { Link } from 'react-router-dom';
-import { useClock, useResource, formatDate, foodQuantity, demoMode } from './api';
+import { useClock, useResource, foodQuantity } from './api';
 import { ListingCard } from './Listings';
 import { Icon } from './Icons';
 import { SearchBar } from './components/SearchBar';
 import { CategoryStrip } from './components/CategoryStrip';
 import { BrandMark } from './components/BrandMark';
 import { WhyArt } from './components/WhyArt';
+import { UpcomingEventCards } from './components/UpcomingEventCards';
 
 const steps = [
   ['Find food', [
-    ['Browse nearby', 'Find donations and food for sale near you.'],
-    ['Request and chat', 'Sign in to request a listing and speak with its publisher.'],
-    ['Pick up before expiry', 'After approval, open private pickup details in chat or My Requests. Confirm collection at handover.'],
+    ['Browse nearby', 'Discover donations and surplus food.', 'location'],
+    ['Request and chat', 'Connect with the publisher.', 'chat'],
+    ['Collect food', 'Pick up after approval and before expiry.', 'groceries'],
   ]],
   ['Share food', [
-    ['Capture and list', 'Take a live photo and enter quantity, expiry and pickup details.'],
-    ['Review requests', 'Open Incoming Requests and approve one person to collect the listing.'],
-    ['Confirm handover', 'Use chat to arrange the pickup and mark the food collected once it has changed hands.'],
+    ['Capture and list', 'Photograph and publish surplus food.', 'camera'],
+    ['Review requests', 'Choose a requester.', 'inbox'],
+    ['Confirm handover', 'Mark food as collected.', 'donation'],
   ]],
 ];
 const faqs = [
@@ -47,8 +48,9 @@ function HowItWorks() {
     <div className="workflows">
       {steps.map(([label, items]) => <section key={label}>
         <h3>{label}</h3>
-        <ol>{items.map(([title, description]) => <li key={title}>
-          <strong>{title}</strong><p>{description}</p>
+        <ol>{items.map(([title, description, icon]) => <li key={title}>
+          <span className="workflow-icon"><Icon name={icon} size={28} /></span>
+          <div><strong>{title}</strong><p>{description}</p></div>
         </li>)}</ol>
       </section>)}
     </div>
@@ -95,10 +97,9 @@ export function Home({ setNearby }) {
     for (const section of document.querySelectorAll('.home-section')) observer.observe(section);
     return () => observer.disconnect();
   }, []);
-  const filter = demoMode ? '' : '?excludeDemo=1';
-  const food = useResource('/listings' + filter);
-  const events = useResource('/events' + filter);
-  const impact = useResource('/impact' + filter);
+  const food = useResource('/listings?excludeDemo=1');
+  const events = useResource('/events?excludeDemo=1');
+  const impact = useResource('/impact?excludeDemo=1');
   const now = useClock();
   const active = food.data?.listings.filter(item => Date.parse(item.expiresAt) > now).slice(0, 3);
   const upcoming = events.data?.filter(item => Date.parse(item.startsAt) > now).slice(0, 3);
@@ -126,11 +127,8 @@ export function Home({ setNearby }) {
     <HowItWorks />
     <HomeSection id="upcoming" band>
       <div className="heading"><h2>Upcoming events</h2><Link to="/events">View all events</Link></div>
-      {upcoming?.length ? <ul className="home-events">{upcoming.map(event => <li key={event.id}>
-        <div><h3><Link to={'/events/' + event.id}>{event.name}</Link></h3>
-          <p><time dateTime={event.startsAt}>{formatDate(event.startsAt)}</time> · {event.area}</p></div>
-        <span>{!event.remainingSeats ? 'Full' : event.remainingSeats === 1 ? '1 seat left' : event.remainingSeats + ' seats left'}</span>
-      </li>)}</ul> : sectionStatus(events, <p className="section-state">No upcoming events are listed yet.</p>)}
+      {upcoming?.length ? <UpcomingEventCards events={upcoming} /> :
+        sectionStatus(events, <p className="section-state">No upcoming events are listed yet.</p>)}
     </HomeSection>
     <HomeSection id="safety"><div className="heading"><h2>Food safety and pickup privacy</h2>
       <Link to="/help#safety">Read the safety guidance</Link></div>
@@ -165,8 +163,8 @@ function Safety() {
         <div id="privacy">
           <h3>What others can see</h3>
           <p>Your display name, listing description, photograph and approximate pickup area are public. Exact pickup details are visible to the publisher and the requester with active approval.</p>
-          <p>{demoMode ? 'Demo privacy is an interface simulation. Use fictional information and keep personal details out of listings and messages.' :
-            'Only request participants can open their chat. Keep private addresses and personal details out of public text and photographs.'}</p>
+          <p>Publishers review submissions under Requests → Incoming. After approval, the requester can open the address in chat or Collections. Confirm collection once the food has changed hands.</p>
+          <p>Only request participants can open their chat. Keep private addresses and personal details out of public text and photographs.</p>
         </div>
       </div>
   </HomeSection>;

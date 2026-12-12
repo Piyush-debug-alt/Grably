@@ -5,7 +5,8 @@ const { listingTerms } = require('./listings');
 
 const password = 'GrablyDemo!5627Local';
 const marker = 'Grably fictional demonstration account [local-demo-v1]';
-const roles = ['donor', 'receiver', 'ngo', 'organiser', 'admin'];
+const roles = ['donor', 'receiver', 'ngo', 'organiser', 'ngo'];
+const demoEmail = index => 'fakeuser' + (index === 4 ? 6 : index + 1) + '@example.com';
 const hour = 60 * 60 * 1000;
 const now = Date.now();
 const time = hours => new Date(now + hours * hour);
@@ -32,6 +33,8 @@ const food = [
   ['Leftover event meals', 'Cooked food', 8, 'servings', null, 2, 'available', 48],
   ['Poha breakfast portions', 'Cooked food', 7, 'servings', null, 0, 'reserved', 36],
   ['Grocery sharing assortment', 'Groceries', 6, 'items', null, 2, 'available', 168],
+  ['Plain cooked rice for shelter assessment', 'Cooked food', 2, 'kg', null, 0, 'available', 60, 'animal_shelters'],
+  ['Sealed rice packets for shelter assessment', 'Groceries', 3, 'packets', null, 1, 'collected', 60, 'animal_shelters'],
 ];
 const events = [
   ['Community Lunch', 2, -20, 18, [1, 2], 'A finished gathering with extra meals available as a donation.'],
@@ -45,6 +48,7 @@ const requests = [
   [0, 1, 'pending', 2], [1, 1, 'approved', 6], [2, 2, 'pending', 1],
   [4, 1, 'rejected', 12], [5, 2, 'expired', 24], [6, 1, 'collected', 30],
   [8, 2, 'collected', 26], [10, 2, 'pending', 4], [11, 2, 'approved', 5],
+  [13, 4, 'pending', 1], [14, 4, 'collected', 8],
 ];
 const conversations = [
   [0, true, 'Is the vegetable pulao still available?'],
@@ -74,7 +78,7 @@ const notices = [
   [3, 'New request for leftover event meals', '/incoming?status=pending', false],
   [1, 'Community Food Sharing Drive is coming up', '/events/' + demoId(2, 1), false],
   [2, 'You joined Neighbourhood Food Donation Event', '/events/' + demoId(2, 3), true],
-  [4, 'Two reports are awaiting moderation', '/admin', false],
+  [4, 'Shelter rice collection completed', '/collection-history', false],
 ];
 
 function stop(message) {
@@ -86,36 +90,87 @@ function stop(message) {
 function checkLocal() {
   const local = value => ['localhost', '127.0.0.1', '::1', '[::1]'].includes(value);
   const mongo = new URL(process.env.MONGO_URI || 'mongodb://127.0.0.1:27017/grably');
-  const databases = [process.env.MYSQL_DATABASE || 'grably', decodeURIComponent(mongo.pathname)];
+  const redis = process.env.REDIS_URL ? new URL(process.env.REDIS_URL) : null;
+  const mysql = process.env.MYSQL_HOST || '127.0.0.1';
+  const databases = [process.env.MYSQL_DATABASE || 'grably', decodeURIComponent(mongo.pathname.slice(1))];
   const origins = (process.env.PUBLIC_ORIGIN || '').split(',').map(value => value.trim()).filter(Boolean);
-  if (process.env.NODE_ENV?.toLowerCase() === 'production' || databases.some(value => /prod|live|stag/i.test(value)) ||
-      !local(process.env.MYSQL_HOST || '127.0.0.1') || mongo.protocol !== 'mongodb:' || !local(mongo.hostname) ||
-      !local(process.env.HOST || '127.0.0.1') ||
-      (process.env.REDIS_URL && !local(new URL(process.env.REDIS_URL).hostname)) ||
+  const loopback = local(mysql) && local(mongo.hostname) && local(process.env.HOST || '127.0.0.1') &&
+    (!redis || local(redis.hostname));
+  const compose = process.env.GRABLY_COMPOSE_LOCAL === 'true' && mysql === 'mysql' && mongo.hostname === 'mongo' &&
+    process.env.HOST === '0.0.0.0' && redis?.protocol === 'redis:' && redis.hostname === 'redis';
+  if (process.env.GRABLY_LOCAL_DEMO !== 'true' || process.env.NODE_ENV?.toLowerCase() === 'production' ||
+      process.env.COOKIE_SECURE === 'true' || process.env.TRUST_PROXY === 'true' ||
+      databases.some(value => !/^grably(?:_[a-z0-9]+)*_(?:test|demo)$|^grably$/.test(value)) || databases[0] !== databases[1] ||
+      mongo.protocol !== 'mongodb:' || !(loopback || compose) ||
       origins.some(value => !local(new URL(value).hostname))) {
-    stop('Demo changes require a local, non-production development configuration.');
+    stop('Set GRABLY_LOCAL_DEMO=true and use matching recognised local Grably database names outside production.');
   }
+}
+
+async function retireLegacyAdmin(connection) {
+  const email = 'fakeuser5@example.com';
+  const [user] = await sql(`SELECT u.id, u.name, u.role, u.password_hash, p.bio
+    FROM users u LEFT JOIN profiles p ON p.user_id=u.id WHERE u.email=? FOR UPDATE`, [email], connection);
+  if (!user) return false;
+  const stopRetirement = () => stop('Legacy demo administrator could not be safely retired. The account was preserved.');
+  if (process.env.ADMIN_EMAIL?.trim().toLowerCase() === email || user.name !== 'Fake User 5' ||
+      user.role !== 'admin' || user.bio !== marker || !await bcrypt.compare(password, user.password_hash)) stopRetirement();
+  const notices = await sql('SELECT id, message, link FROM notifications WHERE user_id=?', [user.id], connection);
+  if (notices.length !== 1 || notices[0].message !== 'Demo: Two reports are awaiting moderation' || notices[0].link !== '/admin' ||
+      await Listing.exists({ ownerId: user.id }) ||
+      await Event.exists({ $or: [{ organiserId: user.id }, { participants: user.id }] }) ||
+      await Message.exists({ $or: [{ senderId: user.id }, { receiverId: user.id }] })) stopRetirement();
+  await sql('DELETE FROM notifications WHERE id=? AND user_id=?', [notices[0].id, user.id], connection);
+  await sql('DELETE FROM profiles WHERE user_id=?', [user.id], connection);
+  // Foreign keys block removal if this account is linked to requests, reports or saves.
+  await sql('DELETE FROM users WHERE id=?', [user.id], connection);
+  return true;
 }
 
 async function accounts(connection, create) {
   const users = [];
   for (let index = 0; index < roles.length; index++) {
-    const email = 'fakeuser' + (index + 1) + '@example.com';
-    const [existing] = await sql('SELECT u.id, u.name, u.role, p.bio FROM users u LEFT JOIN profiles p ON p.user_id=u.id WHERE u.email=?', [email], connection);
+    const email = demoEmail(index);
+    const subtype = index === 4 ? 'animal_shelter' : index === 2 ? 'food_relief' : null;
+    const [existing] = await sql(`SELECT u.id, u.name, u.role, u.ngo_type, f.user_id AS fixture_id
+      FROM users u LEFT JOIN demo_fixture_users f ON f.user_id=u.id WHERE u.email=?`, [email], connection);
     if (existing) {
-      if (existing.role !== roles[index] || !existing.bio?.startsWith(marker)) stop('A demo email belongs to a pre-existing or unmarked account. Existing accounts were preserved.');
+      if (existing.role !== roles[index] || !existing.fixture_id ||
+          (roles[index] === 'ngo' && (existing.ngo_type || 'food_relief') !== subtype)) stop('A demo email belongs to a pre-existing or unmarked account. Existing accounts were preserved.');
       users[index] = existing;
     } else if (create) {
-      const name = 'Fake User ' + (index + 1);
+      const name = ['Demo Kitchen', 'Demo Buyer', 'Demo Food Relief', 'Demo Event Organiser', 'Demo Animal Shelter'][index];
       const hash = await bcrypt.hash(password, 12);
-      const result = await sql('INSERT INTO users (name,email,password_hash,role,donor_kind) VALUES (?,?,?,?,?)',
-        [name, email, hash, roles[index], index === 0 ? 'restaurant' : null], connection);
+      const result = await sql('INSERT INTO users (name,email,password_hash,role,donor_kind,ngo_type) VALUES (?,?,?,?,?,?)',
+        [name, email, hash, roles[index], index === 0 ? 'restaurant' : null, subtype], connection);
       await sql('INSERT INTO profiles (user_id,bio,area) VALUES (?,?,?)',
         [result.insertId, marker, 'Chandigarh region'], connection);
+      await sql('INSERT INTO demo_fixture_users (user_id) VALUES (?)', [result.insertId], connection);
       users[index] = { id: result.insertId, name };
     }
   }
   return users;
+}
+
+async function recogniseLegacyAccounts(connection) {
+  const users = [];
+  for (let index = 0; index < 4; index++) {
+    const [user] = await sql(`SELECT u.id,u.name,u.role,u.password_hash,p.bio,f.user_id AS fixture_id
+      FROM users u LEFT JOIN profiles p ON p.user_id=u.id
+      LEFT JOIN demo_fixture_users f ON f.user_id=u.id WHERE u.email=?`, [demoEmail(index)], connection);
+    if (!user || user.fixture_id || user.name !== 'Fake User ' + (index + 1) || user.role !== roles[index] || user.bio !== marker ||
+        !await bcrypt.compare(password, user.password_hash)) return;
+    users.push(user);
+  }
+  const [donor, buyer, ngo, organiser] = users;
+  const [owned, organised, buyerRequest, ngoRequest] = await Promise.all([
+    Listing.exists({ _id: demoId(1, 0), demo: true, ownerId: donor.id }),
+    Event.exists({ _id: demoId(2, 0), demo: true, organiserId: organiser.id }),
+    sql('SELECT id FROM requests WHERE listing_id=? AND owner_id=? AND receiver_id=?', [demoId(1, 0), donor.id, buyer.id], connection),
+    sql('SELECT id FROM requests WHERE listing_id=? AND owner_id=? AND receiver_id=?', [demoId(1, 2), donor.id, ngo.id], connection),
+  ]);
+  if (!owned || !organised || !buyerRequest.length || !ngoRequest.length) return;
+  for (const user of users) await sql('INSERT INTO demo_fixture_users (user_id) VALUES (?)', [user.id], connection);
 }
 
 async function insertDocument(Model, id, ownerField, value) {
@@ -136,13 +191,13 @@ async function populate(users, connection) {
     const [name, place, start, maxSeats, participants, description] = event;
     await insertDocument(Event, demoId(2, index), 'organiserId', {
       organiserId: users[3].id, organiserName: users[3].name, name: 'Demo: ' + name,
-      description, area: places[place][0], startsAt: time(start), endsAt: time(start + 2),
+      description, area: places[place][0], venue: 'Fictional venue for the ' + name, startsAt: time(start), endsAt: time(start + 2),
       maxSeats, participants: participants.map(index => users[index].id), createdAt: time(-48),
     });
   }
 
   for (const [index, item] of food.entries()) {
-    const [name, category, quantity, unit, price, place, status, expiry] = item;
+    const [name, category, quantity, unit, price, place, status, expiry, audience = 'people'] = item;
     const [area, coordinates] = places[place];
     const owner = users[index === 10 ? 3 : 0];
     await lockListing(connection, demoId(1, index));
@@ -152,9 +207,11 @@ async function populate(users, connection) {
       ownerId: owner.id, ownerName: owner.name, donorKind: index === 10 ? 'event organiser' : 'restaurant',
       eventId: index === 10 ? demoId(2, 0) : undefined, name: 'Demo: ' + name,
       description: index === 10 ? 'Fictional portions associated with the completed Community Lunch.' : 'Fictional ' + name.toLowerCase() + ' listing for evaluating Grably.',
-      category, quantity, unit, price, type: price === null ? 'donation' : 'sale', area,
+      category, quantity, unit, price, type: price === null ? 'donation' : 'sale', area, audience,
+      ...(audience === 'animal_shelters' ? { ingredients: 'Rice and water (fictional fixture)', foodCondition: 'Unopened container', intendedAnimals: 'For the shelter to assess' } : {}),
       pickupAddress: 'Fictional pickup only · ' + area + ' demonstration point ' + (index + 1),
-      pickupWindow: 'Arrange a time in chat', location: { type: 'Point', coordinates }, status,
+      pickupWindow: 'Arrange a time in chat', pickupPoint: { lat: coordinates[1] + 0.002, lng: coordinates[0] + 0.002 },
+      location: { type: 'Point', coordinates }, status,
       createdAt: time(index === 10 ? -16 : -36 + index), expiresAt,
     });
     if (inserted && status === 'available' && expiry > 0) {
@@ -258,11 +315,23 @@ async function remove(connection, users) {
 
 async function main() {
   checkLocal();
-  const removing = process.argv[2] === '--remove';
-  if (process.argv.length > 2 && !removing) stop('Use seed:demo or seed:demo:remove.');
+  const action = process.argv[2];
+  if (action && !['--remove', '--status', '--retire-legacy-admin'].includes(action)) stop('Use demo:on, demo:status or demo:off.');
   try {
     await connect();
-    if (removing) {
+    if (action === '--retire-legacy-admin') {
+      const retired = await transaction(retireLegacyAdmin);
+      console.log(retired ? 'Verified legacy demo administrator retired.' : 'No legacy demo administrator found.');
+      return;
+    }
+    if (action === '--status') {
+      const users = await accounts(undefined, false);
+      const listings = await Listing.find({ _id: { $in: food.map((_, index) => demoId(1, index)) }, demo: true }).select('status expiresAt').lean();
+      const eventCount = await Event.countDocuments({ _id: { $in: events.map((_, index) => demoId(2, index)) }, demo: true });
+      console.log(`Local demo: ${users.filter(Boolean).length} accounts, ${listings.length} listings (${listings.filter(item => item.status === 'available' && item.expiresAt > new Date()).length} available), ${eventCount} events.`);
+      return;
+    }
+    if (action === '--remove') {
       await transaction(async connection => {
         await lockListing(connection, demoId(0, 0));
         await remove(connection, await accounts(connection, false));
@@ -272,6 +341,7 @@ async function main() {
     }
     const users = await transaction(async connection => {
       await lockListing(connection, demoId(0, 0));
+      await recogniseLegacyAccounts(connection);
       return accounts(connection, true);
     });
     await transaction(async connection => {
@@ -285,7 +355,7 @@ async function main() {
       await verifyAccounts(users, connection);
       await seedMessages(users, connection);
     });
-    console.log('Local demo ready: 5 users, 13 listings, 5 events, 9 requests, 5 orders, 11 messages, 5 saved listings, 13 notifications, 3 reports.');
+    console.log('Local demonstration records are ready. Run demo:status for current availability.');
   } finally {
     await close();
   }

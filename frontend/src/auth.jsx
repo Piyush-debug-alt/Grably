@@ -1,7 +1,6 @@
 import { createContext, useContext, useEffect, useRef, useState } from 'react';
 import { Navigate, Link, useLocation, useSearchParams } from 'react-router-dom';
-import { api, demoMode, receivers, roleNames, startApiSession } from './api';
-import { demoAccounts } from './demo';
+import { api, receivers, roleNames, startApiSession } from './api';
 import { Icon } from './Icons';
 
 const AuthContext = createContext(null);
@@ -32,7 +31,7 @@ export function AuthProvider({ children }) {
   }
   useEffect(() => {
     api('/auth/me').then(setUser).catch(error => {
-      if (!demoMode && error.status !== 401) setConnectionError(error.message);
+      if (error.status !== 401) setConnectionError(error.message);
     }).finally(() => setLoading(false));
   }, []);
   useEffect(() => {
@@ -47,7 +46,7 @@ export function AuthProvider({ children }) {
   }, [user?.id, user?.role, sessionVersion]);
 
   useEffect(() => {
-    if (demoMode || !user?.id) return;
+    if (!user?.id) return;
     const version = sessionVersion;
     function expire() {
       if (session.current !== version) return;
@@ -173,7 +172,6 @@ export function AccountForm({ register = false }) {
   const [busy, setBusy] = useState(false);
   const submitting = useRef(false);
   const [error, setError] = useState('');
-  const demoDialog = useRef(null);
   const intended = returnPage(location.state?.from);
   if (loading) return <p role="status">Loading account…</p>;
   if (user) return <Navigate to={intended || accountHome(user)} replace />;
@@ -182,13 +180,11 @@ export function AccountForm({ register = false }) {
     if (submitting.current) return;
     if (mode === 'register') {
       if (!details.name.trim()) return setError('Enter your public display name.');
-      if (!demoMode) {
-        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(details.email.trim())) return setError('Enter a valid email.');
-        if (details.password.length < 8 || new TextEncoder().encode(details.password).length > 72) {
-          return setError('Use a password of at least 8 characters and at most 72 bytes.');
-        }
-        if (details.password !== details.passwordConfirmation) return setError('The passwords do not match.');
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(details.email.trim())) return setError('Enter a valid email.');
+      if (details.password.length < 8 || new TextEncoder().encode(details.password).length > 72) {
+        return setError('Use a password of at least 8 characters and at most 72 bytes.');
       }
+      if (details.password !== details.passwordConfirmation) return setError('The passwords do not match.');
     }
     submitting.current = true;
     setBusy(true);
@@ -210,26 +206,22 @@ export function AccountForm({ register = false }) {
         </div>
         {sessionNotice && <p role="status" className="notice">{sessionNotice}</p>}
         {intended && <p className="muted">After signing in, you’ll return to the page you were using.</p>}
-        {demoMode && <p id="auth-demo-note" className="auth-demo-note"><strong>Demo</strong> {register
-          ? 'Use a fictional display name. This account stays in this browser.'
-          : <>Use <code>fakeuser1@example.test</code> and <code>grably-demo</code>. Use only fictional credentials.</>}</p>}
         <form className="fields" onSubmit={event => {
           event.preventDefault();
           authenticate(register ? 'register' : 'login', Object.fromEntries(new FormData(event.currentTarget)));
-        }} aria-busy={busy} aria-describedby={demoMode ? 'auth-demo-note' : undefined}>
-          {register && <label>{demoMode ? 'Fictional display name' : 'Public display name'}
+        }} aria-busy={busy}>
+          {register && <label>Public display name
             <input name="name" maxLength="80" autoComplete="off" aria-describedby="public-name-hint" required />
             <small id="public-name-hint" className="muted">Use the name people should see on Grably, such as your name or your restaurant, NGO, or event group name.</small>
           </label>}
-          {(!demoMode || !register) && <>
           <label>Email address<span className="auth-input"><Icon name="email" />
-            <input type="email" name="email" maxLength="254" autoComplete={demoMode ? 'off' : 'email'} placeholder={demoMode ? 'fakeuser1@example.test' : 'you@example.com'} required />
+            <input type="email" name="email" maxLength="254" autoComplete="email" placeholder="you@example.com" required />
           </span></label>
           <div className="password-field">
             <label htmlFor="password">Password</label>
             <div className="auth-input"><Icon name="lock" />
               <input id="password" type={visible ? 'text' : 'password'} name="password" minLength={register ? 8 : undefined}
-                autoComplete={demoMode || register ? 'new-password' : 'current-password'} aria-describedby={register ? 'password-hint' : undefined} required />
+                autoComplete={register ? 'new-password' : 'current-password'} aria-describedby={register ? 'password-hint' : undefined} required />
               <button type="button" className="auth-visibility" aria-controls={register ? 'password password-confirmation' : 'password'} aria-pressed={visible}
                 aria-label={visible ? 'Hide password' : 'Show password'} title={visible ? 'Hide password' : 'Show password'}
                 onClick={() => setVisible(!visible)}><Icon name={visible ? 'eyeOff' : 'eye'} /></button>
@@ -239,7 +231,6 @@ export function AccountForm({ register = false }) {
           {register && <label htmlFor="password-confirmation">Confirm password
             <input id="password-confirmation" type={visible ? 'text' : 'password'} name="passwordConfirmation" autoComplete="new-password" required />
           </label>}
-          </>}
           {register && <>
             <fieldset className="role-options">
               <legend>How will you use Grably?</legend>
@@ -261,25 +252,6 @@ export function AccountForm({ register = false }) {
           {error && <p className="notice error" role="alert">{error}</p>}
           <button className="auth-submit" disabled={busy}>{busy ? (register ? 'Signing up…' : 'Signing in…') : register ? 'Sign Up' : 'Sign In'}</button>
         </form>
-        {demoMode && !register && <>
-          <button type="button" className="secondary demo-explore" disabled={busy} onClick={() => demoDialog.current.showModal()}>
-            <Icon name="user" /> Explore demo accounts
-          </button>
-          <dialog ref={demoDialog} className="confirm-dialog demo-dialog" aria-labelledby="demo-dialog-title">
-            <div className="heading"><h2 id="demo-dialog-title">Choose a demo account</h2>
-              <form method="dialog"><button className="secondary" aria-label="Close demo accounts"><Icon name="close" /></button></form>
-            </div>
-            <p className="muted">Try a role with fictional listings and requests.</p>
-            <div className="demo-choices">
-              {demoAccounts().map(account => <button key={account.id} type="button" className="secondary" onClick={() => {
-                demoDialog.current.close();
-                authenticate('demo', { id: account.id });
-              }}>
-                <Icon name="user" /><span><strong>{account.name}</strong><small>{roleNames[account.role]}</small></span><Icon name="arrowRight" size={16} />
-              </button>)}
-            </div>
-          </dialog>
-        </>}
         <p className="auth-switch">{register ? <>Already have an account? <Link state={{ from: intended }} to="/login">Sign in</Link></> : <>New to Grably? <Link state={{ from: intended }} to="/register">Create an account</Link></>}</p>
     </section>
   );

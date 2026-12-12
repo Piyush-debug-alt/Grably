@@ -3,7 +3,7 @@ import { flushSync } from 'react-dom';
 import { Link, Navigate, NavLink, Outlet, Route, Routes, useLocation, useNavigate, useNavigationType } from 'react-router-dom';
 import { accountHome, AccountForm, Protected, useAuth } from './auth';
 import { Activity, AccountNavigation, Marketplace, Notifications, Profile, Saved, Settings, PersonalImpact } from './Account';
-import { demoMode, owners, receivers, roleNames, useResource } from './api';
+import { owners, receivers, roleNames, useResource } from './api';
 import { Browse, CreateListing, EditListing, ListingDetails, ManageListings } from './Listings';
 import { Chat, Messages, PickupRequests, Requests } from './Requests';
 import { Admin, EventDetails, EventEditor, Events, Impact } from './Community';
@@ -348,12 +348,12 @@ function ChatRoute() {
 function AccountMenu({ user, logout, open, toggle, close }) {
   const initials = user.name.split(' ').filter(Boolean).slice(0, 2).map(word => word[0]).join('');
   return <div className="account-menu" data-account-panel="account">
-    <button type="button" className="secondary account-trigger" aria-label={demoMode ? 'Account menu, demo mode' : 'Account menu'} aria-expanded={open} aria-controls="account-options" onClick={toggle}>
-      <span className="account-avatar" aria-hidden="true">{initials}</span><span>Account</span>{demoMode && <small className="demo-indicator">Demo</small>}<Icon name="chevron" size={14} />
+    <button type="button" className="secondary account-trigger" aria-label="Account menu" aria-expanded={open} aria-controls="account-options" onClick={toggle}>
+      <span className="account-avatar" aria-hidden="true">{initials}</span><span>Account</span><Icon name="chevron" size={14} />
     </button>
     {open && <div id="account-options" onClick={event => { if (event.target.closest('a')) close(); }}>
       <div className="account-identity"><span className="account-avatar" aria-hidden="true">{initials}</span>
-        <div><strong>{user.name}</strong><small>{roleNames[user.role]}</small></div>{demoMode && <small>Demo</small>}</div>
+        <div><strong>{user.name}</strong><small>{roleNames[user.role]}</small></div></div>
       <NavLink to="/profile"><Icon name="user" size={16} /> My Profile</NavLink>
       <NavLink to="/settings"><Icon name="settings" size={16} /> Account settings</NavLink>
       <hr />
@@ -363,13 +363,11 @@ function AccountMenu({ user, logout, open, toggle, close }) {
         <Link to="/admin#users">View Users</Link>
       </> : null}
       {owners.includes(user.role) && <NavLink to="/listings/manage"><Icon name="box" size={16} /> My Listings</NavLink>}
-      {owners.includes(user.role) && <NavLink to="/incoming"><Icon name="inbox" size={16} /> Incoming Requests</NavLink>}
-      {receivers.includes(user.role) && <NavLink to="/requests"><Icon name="clock" size={16} /> My Requests</NavLink>}
+      {receivers.includes(user.role) && <NavLink to="/requests"><Icon name="inbox" size={16} /> Requests</NavLink>}
       {receivers.includes(user.role) && <NavLink to="/messages"><Icon name="chat" size={16} /> Messages</NavLink>}
       {user.role !== 'admin' && <NavLink to="/saved"><Icon name="heart" size={16} /> Saved Food</NavLink>}
       {user.role !== 'admin' && <NavLink to={user.role === 'organiser' ? '/events/mine' : '/events/joined'}><Icon name="calendar" size={16} /> My Events</NavLink>}
       <hr /><Link to="/help"><Icon name="help" size={16} /> Help</Link>
-      {demoMode && <Link to="/settings#demo-accounts"><Icon name="user" size={16} /> Switch demo account</Link>}
       <button className="secondary account-signout" onClick={logout}><Icon name="logout" size={16} /> Sign Out</button>
     </div>}
   </div>;

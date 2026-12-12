@@ -1,15 +1,18 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useParams, useSearchParams } from 'react-router-dom';
 import { io } from 'socket.io-client';
-import { api, demoMode, formatDate, money, foodQuantity, owners, receivers, useClock, useResource } from './api';
+import { api, formatDate, money, foodQuantity, owners, receivers, useClock, useResource } from './api';
 import { ConfirmButton, useAuth } from './auth';
 import { CategoryIcon, Icon } from './Icons';
 import { PrivatePickupMap } from './Listings';
+import { WorkspaceTabs } from './components/WorkspaceTabs';
 
 const statusNames = {
   pending: 'Pending', approved: 'Approved', rejected: 'Rejected',
   collected: 'Collected', cancelled: 'Cancelled', expired: 'Expired',
 };
+const closedStatuses = ['collected', 'cancelled', 'expired'];
+const requestFilters = [['', 'All'], ['pending', 'Pending'], ['approved', 'Approved'], ['rejected', 'Rejected'], ['closed', 'Closed']];
 
 function currentStatus(item, now) {
   if (['pending', 'approved'].includes(item.status) && Date.parse(item.expiresAt) <= now) return 'expired';
@@ -100,9 +103,11 @@ export function PickupRequests({ history = false }) {
   const shares = owners.includes(user.role);
   const collects = receivers.includes(user.role);
   const incoming = shares && (!collects || params.get('side') === 'sharing');
-  const heading = history ? 'Collection history' : 'Pickups';
+  const heading = history ? 'Collection history' : 'Active pickups';
   return <>
-    <h1>{heading}</h1>
+    <h1>Collections</h1>
+    <WorkspaceTabs label="Collections" links={[[`/pickups${params.has('side') ? '?side=sharing' : ''}`, 'Active Pickups'],
+      [`/collection-history${params.has('side') ? '?side=sharing' : ''}`, 'Collection History']]} />
     {shares && collects && <div className="quick-filters" aria-label={heading + ' direction'}>
       <button type="button" className="secondary" aria-pressed={!incoming} onClick={() => setParams({})}>Food I requested</button>
       <button type="button" className="secondary" aria-pressed={incoming} onClick={() => setParams({ side: 'sharing' })}>Food I shared</button>
@@ -112,6 +117,7 @@ export function PickupRequests({ history = false }) {
 }
 
 export function Requests({ incoming = false, fixedStatus = '' }) {
+  const { user } = useAuth();
   const { data, error, reload } = useResource('/requests/' + (incoming ? 'incoming' : 'mine'));
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState('');
@@ -121,7 +127,7 @@ export function Requests({ incoming = false, fixedStatus = '' }) {
   const now = useClock();
   const selected = fixedStatus || params.get('status') || '';
   const rows = data?.map(item => ({ ...item, status: currentStatus(item, now) }));
-  const requests = rows?.filter(item => !selected || item.status === selected);
+  const requests = rows?.filter(item => !selected || (selected === 'closed' ? closedStatuses.includes(item.status) : item.status === selected));
   const loaded = !!data;
   useRefreshOnReturn(reload);
   useEffect(() => {
@@ -154,14 +160,21 @@ export function Requests({ incoming = false, fixedStatus = '' }) {
   }
 
   return <>
-    {!fixedStatus && <><div className="request-heading"><h1>{incoming ? 'Incoming requests' : 'My requests'}</h1>
+    {!fixedStatus && <><div className="request-heading"><h1>Requests</h1>
       <p className="muted">{incoming ? 'Review requests for your food and coordinate collection.' : 'Track requests you sent and arrange approved pickups.'}</p>
     </div>
+    <WorkspaceTabs label="Request direction" links={owners.includes(user.role) ? [['/incoming', 'Incoming'], ['/requests', 'Outgoing']] : [['/requests', 'Outgoing']]} />
     <div className="request-tabs" role="group" aria-label="Request status">
-      {[[ '', 'All requests'], ...Object.entries(statusNames)].map(([status, name]) => <button type="button" key={status}
-        className="secondary" aria-pressed={selected === status} onClick={() => select(status)}>{status === 'collected' ? 'Completed' : name}
-        {rows && <span>{status ? rows.filter(item => item.status === status).length : rows.length}</span>}
+      {requestFilters.map(([status, name]) => <button type="button" key={status}
+        className="secondary" aria-pressed={status === 'closed' ? selected === 'closed' || closedStatuses.includes(selected) : selected === status}
+        onClick={() => select(status)}>{name}
       </button>)}
+      {(selected === 'closed' || closedStatuses.includes(selected)) && <label className="sort-control">Closed status
+        <select value={selected} onChange={event => select(event.target.value)}>
+          <option value="closed">All closed</option>
+          {closedStatuses.map(status => <option key={status} value={status}>{statusNames[status]}</option>)}
+        </select>
+      </label>}
     </div></>}
     {(error || failure) && <p className="notice error" role="alert">{error || failure}</p>}
     {message && <p className="notice" role="status">{message}</p>}
@@ -171,7 +184,7 @@ export function Requests({ incoming = false, fixedStatus = '' }) {
         : incoming ? <>No incoming requests yet. <Link to="/listings/manage">Check your listings</Link></>
           : <>No requests yet. <Link to="/browse">Browse available food</Link></>}
     </p>}
-    {requests?.length > 0 && <section className="request-group" aria-label={selected ? statusNames[selected] + ' requests' : 'All request records'}>
+    {requests?.length > 0 && <section className="request-group" aria-label={selected === 'closed' ? 'Closed requests' : selected ? statusNames[selected] + ' requests' : 'All request records'}>
       {requests.map(item => <RequestCard key={item.id} item={item} incoming={incoming} busy={busy} act={act} />)}
     </section>}
   </>;
@@ -208,7 +221,6 @@ function RequestCard({ item, incoming, busy, act }) {
           <span className="with-icon"><Icon name="calendar" size={16} />Requested {formatDate(item.createdAt)}</span>
           {item.approvedAt && <span>Approved {formatDate(item.approvedAt)}</span>}
           {item.collectedAt && <span>Collected {formatDate(item.collectedAt)}</span>}
-          <small className="record-reference">Request #{item.id} · Listing {item.listingId}</small>
         </div>
         <p className="request-explanation muted">{description}
           {item.status === 'approved' && item.expiresAt && <> Collect before {formatDate(item.expiresAt)}.</>}
@@ -296,10 +308,10 @@ export function Chat() {
   const socket = useRef(null);
   const log = useRef(null);
   const follow = useRef(true);
-  const [conversation, setConversation] = useState(null);
-  const [messages, setMessages] = useState([]);
+  const [current, setConversation] = useState(null);
+  const [history, setMessages] = useState([]);
   const [text, setText] = useState('');
-  const [ready, setReady] = useState(false);
+  const [connected, setReady] = useState(false);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState('');
   const requests = useConversationRequests();
@@ -308,16 +320,10 @@ export function Chat() {
   const item = requests.sent.data?.find(row => String(row.id) === id) ||
     requests.received.data?.find(row => String(row.id) === id);
   const status = item ? currentStatus(item, now) : '';
-  const local = useResource(demoMode ? '/chat/' + id : null);
-  const current = demoMode ? local.data : conversation;
-  const history = demoMode ? local.data?.messages || [] : messages;
-  const connected = demoMode ? !!local.data : ready;
   const closed = current?.closed || !!(status && !['pending', 'approved'].includes(status));
   const canSend = connected && !closed;
-  const failure = local.error || error;
 
   useEffect(() => {
-    if (demoMode) return;
     let active = true;
     const connection = io({ autoConnect: false });
     socket.current = connection;
@@ -361,7 +367,7 @@ export function Chat() {
 
   useEffect(() => {
     if (follow.current && log.current) log.current.scrollTop = log.current.scrollHeight;
-  }, [messages, local.data]);
+  }, [history]);
 
   async function send(event) {
     event.preventDefault();
@@ -369,18 +375,6 @@ export function Chat() {
     const outgoing = text;
     follow.current = true;
     setSending(true);
-    if (demoMode) {
-      try {
-        await api('/chat/' + id, { method: 'POST', body: { text: outgoing } });
-        setText(current => current === outgoing ? '' : current);
-        setError('');
-      } catch (error) {
-        setError(error.message);
-      } finally {
-        setSending(false);
-      }
-      return;
-    }
     const connection = socket.current;
     connection.timeout(8000).emit('chat:send', { requestId: id, text: outgoing }, (failure, result) => {
       if (socket.current !== connection) return;
@@ -401,10 +395,10 @@ export function Chat() {
       <Link to="/messages" className="button secondary chat-back" aria-label="Back to conversations"><Icon name="arrowLeft" /></Link>
       <span className="avatar" aria-hidden="true">{initials(partner)}</span>
       <div><h1>{current?.partner || 'Request chat'}</h1>
-        {current && <p>{current.name} <Link to={(current.incoming ? '/incoming' : '/requests') + '#request-' + id}>Request #{id}</Link></p>}
+        {current && <p>{current.name} <Link to={(current.incoming ? '/incoming' : '/requests') + '#request-' + id}>View request</Link></p>}
         {current && item && <p className="muted">
           {item.listing?.type === 'sale' ? 'Sale' : item.listing?.type === 'donation' ? 'Donation' : 'Food listing'}
-          {' · '}{statusNames[status]}{' · '}Listing {item.listingId}
+          {' · '}{statusNames[status]}
           {item.expiresAt && <> · Expires {formatDate(item.expiresAt)}</>}
         </p>}
       </div>
@@ -416,8 +410,8 @@ export function Chat() {
       const el = event.currentTarget;
       follow.current = el.scrollHeight - el.clientHeight - el.scrollTop < 48;
     }}>
-      {failure && <p className="notice error" role="alert">{failure}</p>}
-      {!connected && !failure && <p role="status">{demoMode ? 'Loading conversation…' : current ? 'Reconnecting…' : 'Connecting…'}</p>}
+      {error && <p className="notice error" role="alert">{error}</p>}
+      {!connected && !error && <p role="status">{current ? 'Reconnecting…' : 'Connecting…'}</p>}
       {connected && !history.length && <p className="muted">No messages yet.</p>}
       {history.map((item, index) => {
         const day = new Date(item.createdAt).toDateString();

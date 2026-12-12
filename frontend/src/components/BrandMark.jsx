@@ -1,5 +1,5 @@
 // Grably logo: location pin, helping hand, food bowl and heart. Colours come from CSS variables so it works in both themes.
-export function BrandMark({ size = 30 }) {
+export function BrandMark({ size = 40 }) {
   return <svg className="brand-mark" width={size * 100 / 120} height={size} viewBox="0 0 100 120" aria-hidden="true">
 <path className="logo-ring" fillRule="evenodd" d="M50 112 L22 76 A40 40 0 1 1 78 76 Z M20 48a30 30 0 1 0 60 0a30 30 0 1 0 -60 0"/>
 <path className="logo-arc" d="M16.5 62 A35 35 0 0 1 56 13.5" fill="none" strokeWidth="9" strokeLinecap="round"/>

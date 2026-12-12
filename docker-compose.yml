@@ -46,11 +46,12 @@ services:
       MYSQL_DATABASE: ${MYSQL_DATABASE:-grably}
       MYSQL_USER: ${MYSQL_USER:-grably}
       MYSQL_PASSWORD: ${MYSQL_PASSWORD:?Set MYSQL_PASSWORD}
-      MONGO_URI: mongodb://mongo:27017/grably
+      MONGO_URI: mongodb://mongo:27017/${MYSQL_DATABASE:-grably}
       REDIS_URL: redis://redis:6379
       JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET}
       LOCATION_SECRET: ${LOCATION_SECRET:?Set LOCATION_SECRET}
-      PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:-http://127.0.0.1:5173,http://localhost:5173}
+      PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:-http://127.0.0.1:${GRABLY_WEB_PORT:-5173},http://localhost:${GRABLY_WEB_PORT:-5173}}
+      GRABLY_COMPOSE_LOCAL: "true"
       MEDIA_DRIVER: ${MEDIA_DRIVER:-local}
       CLOUDINARY_URL: ${CLOUDINARY_URL:-}
       ADMIN_EMAIL: ${ADMIN_EMAIL:-}
@@ -74,7 +75,7 @@ services:
     environment:
       GRABLY_BACKEND_URL: http://backend:3000
     ports:
-      - "127.0.0.1:5173:5173"
+      - "127.0.0.1:${GRABLY_WEB_PORT:-5173}:5173"
     depends_on:
       backend: { condition: service_healthy }
 

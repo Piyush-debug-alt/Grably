@@ -7,6 +7,9 @@ const proxy = { '/api': backend, '/media': backend, '/socket.io': { target: back
 export default defineConfig({
   plugins: [tailwindcss()],
   esbuild: { jsx: 'automatic' },
+  build: {
+    rollupOptions: { output: { manualChunks: { leaflet: ['leaflet'] } } },
+  },
   server: { host: '127.0.0.1', strictPort: true, proxy },
   preview: { host: '127.0.0.1', proxy },
 });

@@ -7,7 +7,12 @@
     "dev": "node --watch --env-file-if-exists=.env server.js",
     "test": "node --env-file-if-exists=.env --test integration.test.js",
     "seed:demo": "node --env-file-if-exists=.env seed-demo.js",
-    "seed:demo:remove": "node --env-file-if-exists=.env seed-demo.js --remove"
+    "seed:demo:remove": "node --env-file-if-exists=.env seed-demo.js --remove",
+    "demo:add": "npm run seed:demo",
+    "demo:on": "npm run demo:add",
+    "demo:off": "npm run demo:remove",
+    "demo:status": "node --env-file-if-exists=.env seed-demo.js --status",
+    "demo:remove": "npm run seed:demo:remove"
   },
   "dependencies": {
     "bcrypt": "^6.0.0",
@@ -15,7 +20,7 @@
     "cors": "^2.8.5",
     "express": "^5.1.0",
     "jsonwebtoken": "^9.0.2",
-    "mongoose": "^8.19.0",
+    "mongoose": "^9.13.4",
     "morgan": "^1.10.1",
     "multer": "^2.0.2",
     "mysql2": "^3.15.0",
@@ -26,5 +31,7 @@
   "devDependencies": {
     "socket.io-client": "^4.8.1"
   },
-  "engines": { "node": ">=22.12" }
+  "engines": {
+    "node": ">=22.12"
+  }
 }

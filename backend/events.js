@@ -94,7 +94,7 @@ router.patch('/:id', authenticate, organisers, async (req, res) => {
   const item = await Event.findOneAndUpdate({
     _id: mongoId(req.params.id), organiserId: req.user.id, cancelled: false, startsAt: { $gt: new Date() },
     $expr: { $lte: [{ $size: '$participants' }, fields.maxSeats] },
-  }, { $set: fields }, { new: false, runValidators: true });
+  }, { $set: fields }, { returnDocument: 'before', runValidators: true });
   if (!item) fail(409, 'This event cannot be edited, or the seat limit is below the number already joined.');
   const changed = item.area !== fields.area || item.name !== fields.name || item.description !== fields.description ||
     +item.startsAt !== +fields.startsAt || +item.endsAt !== +fields.endsAt || item.maxSeats !== fields.maxSeats ||
@@ -118,7 +118,7 @@ router.post('/:id/join', authenticate, customer, async (req, res) => {
     _id: mongoId(req.params.id), organiserId: { $ne: req.user.id }, cancelled: false,
     startsAt: { $gt: new Date() }, participants: { $ne: req.user.id },
     $expr: { $lt: [{ $size: '$participants' }, '$maxSeats'] },
-  }, { $addToSet: { participants: req.user.id } }, { new: true });
+  }, { $addToSet: { participants: req.user.id } }, { returnDocument: 'after' });
   if (!item) fail(409, 'This event is full, unavailable, organised by you, or you already joined.');
   res.json(publicEvent(item, req.user.id));
 });

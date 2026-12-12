@@ -1,6 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { spawn } = require('node:child_process');
+const { spawn, execFile } = require('node:child_process');
+const { promisify } = require('node:util');
 const { once } = require('node:events');
 const fs = require('node:fs/promises');
 const path = require('node:path');
@@ -867,6 +868,48 @@ test('Grably with MySQL and MongoDB', { timeout: 90000 }, async t => {
       assert.equal(after.unresolvedCollections, before.unresolvedCollections + 1);
       assert.equal(after.completedSales, before.completedSales);
       assert.equal((await call('/impact?excludeDemo=1', 200)).data.unresolvedCollections, after.unresolvedCollections);
+    });
+
+    await t.test('local demo opt-in, idempotence, isolated impact and safe removal', async () => {
+      const run = (args = [], env = {}) => promisify(execFile)(process.execPath, ['seed-demo.js', ...args], {
+        cwd: __dirname, env: { ...process.env, GRABLY_LOCAL_DEMO: 'true', NODE_ENV: 'development', ...env },
+      });
+      await assert.rejects(run([], { NODE_ENV: 'production' }), /recognised local Grably/);
+      await assert.rejects(run([], { GRABLY_LOCAL_DEMO: 'false' }), /GRABLY_LOCAL_DEMO/);
+      await assert.rejects(run([], { MYSQL_DATABASE: 'unrecognised' }), /recognised local Grably/);
+      const genuine = (await call('/impact?excludeDemo=1', 200)).data;
+      await mysqlConnection.execute('INSERT INTO users (name,email,password_hash,role) VALUES (?,?,?,?)',
+        ['Unmarked local test account', 'fakeuser1@example.com', 'unused-test-placeholder', 'donor']);
+      await assert.rejects(run(), /unmarked account/);
+      await mysqlConnection.execute('DELETE FROM users WHERE email=?', ['fakeuser1@example.com']);
+      await run();
+      const first = await run(['--status']);
+      assert.match(first.stdout, /5 accounts, 15 listings/);
+      const mongoCount = await Message.countDocuments();
+      const countOrders = async () => (await mysqlConnection.execute('SELECT COUNT(*) AS total FROM orders'))[0][0].total;
+      const orders = await countOrders();
+      await run();
+      assert.equal((await run(['--status'])).stdout, first.stdout);
+      assert.equal(await Message.countDocuments(), mongoCount);
+      assert.equal(await countOrders(), orders);
+      assert.deepEqual((await call('/impact?excludeDemo=1', 200)).data, genuine);
+      const demo = (await call('/impact?demoOnly=1', 200)).data;
+      assert.ok(demo.completedCollections >= 2);
+      assert.equal(demo.animalShelters.completedCollections, 1);
+      const shelter = (await call('/auth/login', 200, { method: 'POST', body: { email: 'fakeuser6@example.com', password: 'GrablyDemo!5627Local' } })).data;
+      assert.equal(shelter.ngoType, 'animal_shelter');
+      const demoListing = (await call('/listings?q=Demo%3A+Vegetable+pulao', 200)).data.listings[0];
+      await call('/listings/' + demoListing.id, 200);
+      await call('/account/saved/' + demoListing.id, 204, { method: 'PUT', cookie: donor.cookie });
+      await assert.rejects(run(['--remove']), /linked to records outside the demo/);
+      await call('/account/saved/' + demoListing.id, 204, { method: 'DELETE', cookie: donor.cookie });
+      await run(['--remove']);
+      assert.match((await run(['--status'])).stdout, /0 accounts, 0 listings \(0 available\), 0 events/);
+      assert.equal(await Listing.exists({ _id: lot.id }).then(Boolean), true);
+      assert.deepEqual((await call('/impact?excludeDemo=1', 200)).data, genuine);
+      if (redis) {
+        assert.equal(await redis.exists('grably:listing:public:' + demoListing.id, 'grably:listing:expiry:' + demoListing.id), 0);
+      }
     });
   } finally {
     for (const client of sockets) client.disconnect();

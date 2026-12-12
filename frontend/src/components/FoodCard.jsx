@@ -18,7 +18,9 @@ export function ListingPhoto({ listing, className, lazy = false, onError }) {
   const [failed, setFailed] = useState(false);
   if (failed || !listing.imageUrl || listing.mediaHidden) {
     // Neutral fallback: never a stock or AI image.
-    return <div className={(className || '') + ' photo-fallback'} role="img" aria-label="No photograph available"><Icon name="box" size={32} /></div>;
+    const label = listing.demo ? 'Demo listing · no photograph' : 'No photograph available';
+    return <div className={(className || '') + ' photo-fallback'} role="img" aria-label={label}><Icon name="box" size={28} />
+      {listing.demo && <small aria-hidden="true">{label}</small>}</div>;
   }
   return <img className={className} src={listing.imageUrl} alt={listing.name} loading={lazy ? 'lazy' : undefined} onError={() => {
     setFailed(true);

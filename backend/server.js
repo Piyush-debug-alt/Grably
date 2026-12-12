@@ -35,8 +35,13 @@ function createApp() {
     }
     next();
   });
-  morgan.token('route', req => req.originalUrl.split('?')[0]);
-  app.use('/api', morgan(':method :route :status :response-time ms'));
+  app.use('/api', morgan((tokens, req, res) => JSON.stringify({
+    event: 'http_request',
+    method: req.method,
+    route: req.route?.path || null,
+    status: Number(tokens.status(req, res)) || null,
+    durationMs: Number(tokens['response-time'](req, res)) || 0,
+  })));
   app.use('/api', express.json({ limit: '32kb' }));
   app.get('/api/health', (req, res) => res.json({ ok: true, redis: redisStatus() }));
   app.use('/api/auth', auth.router);
@@ -64,7 +69,7 @@ function createApp() {
     if (error.name === 'MulterError') return res.status(400).json({ message: 'Upload one camera photo.' });
     if (error.expose && error.status >= 400 && error.status < 600) return res.status(error.status).json({ message: error.message });
     if (error.status === 404) return res.sendStatus(404);
-    console.error('Request failed:', error.code || error.name);
+    console.error(JSON.stringify({ event: 'request_failed', code: error.code || error.name }));
     res.status(500).json({ message: 'The server could not complete the request.' });
   });
   return app;
@@ -73,7 +78,9 @@ function createApp() {
 async function start() {
   if ((process.env.JWT_SECRET || '').length < 32 || (process.env.LOCATION_SECRET || '').length < 32 ||
       process.env.JWT_SECRET === process.env.LOCATION_SECRET) {
-    throw new Error('Set JWT_SECRET and LOCATION_SECRET to separate secrets of at least 32 characters.');
+    const error = new Error('Set JWT_SECRET and LOCATION_SECRET to separate secrets of at least 32 characters.');
+    error.code = 'INVALID_APP_SECRETS';
+    throw error;
   }
   await connect();
   await Promise.all([Listing.init(), Event.init(), Message.init()]);
@@ -95,8 +102,8 @@ async function start() {
 
 if (require.main === module) {
   start().catch(error => {
-    console.error('Startup failed:', error.code || error.name);
-    if (error.code === undefined && error.name === 'Error') console.error(error.message);
+    console.error(JSON.stringify({ event: 'startup_failed', code: error.code || error.name }));
+    if (error.code === 'INVALID_APP_SECRETS') console.error(error.message);
     process.exit(1);
   });
 }

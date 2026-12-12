@@ -1,12 +1,11 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
-import { api, formatDate, foodQuantity, owners, position, receivers, roleNames, useClock, useResource, demoMode } from './api';
-import { demoAccounts, resetDemo } from './demo';
-import { demoAreaLocations } from './demoData';
-import { ConfirmButton, SaveButton, useAuth } from './auth';
+import { api, formatDate, foodQuantity, owners, position, receivers, roleNames, useClock, useResource, localFixtures } from './api';
+import { SaveButton, useAuth } from './auth';
 import { FoodSearch, ListingCard, ListingViews, ResultsMap } from './Listings';
 import { Icon } from './Icons';
 import { CategoryStrip } from './components/CategoryStrip';
+import { UpcomingEventCards } from './components/UpcomingEventCards';
 
 export function Profile() {
   const { setUser } = useAuth();
@@ -55,33 +54,6 @@ export function Profile() {
 }
 
 export function Settings({ theme, toggleTheme }) {
-  const { user, setUser, signIn } = useAuth();
-  const navigate = useNavigate();
-  const [error, setError] = useState('');
-  const [saved, setSaved] = useState(false);
-
-  async function changeAccount(event) {
-    event.preventDefault();
-    setError('');
-    try {
-      await signIn('demo', { id: new FormData(event.currentTarget).get('account') });
-      navigate('/marketplace');
-    } catch (error) {
-      setError(error.message);
-    }
-  }
-
-  async function changeNotifications(event) {
-    setError('');
-    setSaved(false);
-    try {
-      setUser(await api('/account/profile', { method: 'PATCH', body: { notificationsEnabled: event.target.checked } }));
-      setSaved(true);
-    } catch (error) {
-      setError(error.message);
-    }
-  }
-
   return <><div><h1>Account settings</h1><p className="muted">Choose how Grably appears and manage your account.</p></div>
     <section className="settings-section"><h2>Appearance</h2>
       <p>Current theme is {theme}. Your preference is kept in this browser.</p>
@@ -89,21 +61,8 @@ export function Settings({ theme, toggleTheme }) {
     </section>
     <section className="settings-section"><h2>Profile</h2><Link to="/profile">Edit profile</Link></section>
     <section className="settings-section"><h2>Notifications</h2>
-      {demoMode ? <label className="check-label"><input type="checkbox" checked={user.notificationsEnabled !== false}
-        onChange={changeNotifications} /> Receive new demo notifications</label>
-        : <Link to="/notifications">Review notifications and mark them as read</Link>}
-      {saved && <p role="status">Preference saved.</p>}
+      <Link to="/notifications">Review notifications and mark them as read</Link>
     </section>
-    {demoMode && <section id="demo-accounts" className="settings-section"><h2>Demo accounts</h2>
-      <p>Switch roles to practise workflows. These accounts are for UI testing.</p>
-      <form className="fields status-filter" onSubmit={changeAccount}>
-        <label>Demo account<select name="account" defaultValue={user.id}>
-          {demoAccounts().map(item => <option value={item.id} key={item.id}>{item.name} · {roleNames[item.role]}</option>)}
-        </select></label><button>Switch account</button>
-      </form>
-      <ConfirmButton destructive prompt="Reset Grably demo data in this browser?" onConfirm={resetDemo}>Reset demo data</ConfirmButton>
-    </section>}
-    {error && <p className="notice error" role="alert">{error}</p>}
   </>;
 }
 
@@ -209,18 +168,18 @@ export function Marketplace({ area, setArea, nearby, setNearby }) {
   const [locating, setLocating] = useState(false);
   const [locationError, setLocationError] = useState('');
   const [locationOpen, setLocationOpen] = useState(false);
-  const scope = new URLSearchParams();
-  if (!demoMode) scope.set('excludeDemo', '1');
-  if (area) scope.set('area', area);
+  const scope = {};
+  if (!localFixtures) scope.excludeDemo = '1';
+  if (area) scope.area = area;
   if (nearby) {
-    scope.set('lat', nearby.lat);
-    scope.set('lng', nearby.lng);
+    scope.lat = nearby.lat;
+    scope.lng = nearby.lng;
   }
-  const available = useResource('/listings?' + new URLSearchParams({ ...Object.fromEntries(scope), sort: 'newest' }));
-  const donations = useResource('/listings?' + new URLSearchParams({ ...Object.fromEntries(scope), type: 'donation' }));
-  const sales = useResource('/listings?' + new URLSearchParams({ ...Object.fromEntries(scope), type: 'sale' }));
-  const expiring = useResource('/listings?' + new URLSearchParams({ ...Object.fromEntries(scope), expiresWithin: '24', sort: 'expiry' }));
-  const events = useResource(demoMode ? '/events' : '/events?excludeDemo=1');
+  const available = useResource('/listings?' + new URLSearchParams({ ...scope, sort: 'newest' }));
+  const donations = useResource('/listings?' + new URLSearchParams({ ...scope, type: 'donation' }));
+  const sales = useResource('/listings?' + new URLSearchParams({ ...scope, type: 'sale' }));
+  const expiring = useResource('/listings?' + new URLSearchParams({ ...scope, expiresWithin: '24', sort: 'expiry' }));
+  const events = useResource(localFixtures ? '/events' : '/events?excludeDemo=1');
   const used = new Set();
   const local = area || nearby ? takeListings(available, used, now, 4) : [];
   const urgent = takeListings(expiring, used, now, 2);
@@ -257,7 +216,8 @@ export function Marketplace({ area, setArea, nearby, setNearby }) {
   }
 
   return <>
-    <section className="market-search-band">
+    <section className="market-intro">
+    <div className="market-search-band">
       <div><h1>Find food for local pickup</h1><p className="muted">{isNgo
         ? 'Find free donations or paid food and arrange collection for your organisation.'
         : 'Shop surplus groceries or find a free meal nearby.'}</p></div>
@@ -274,9 +234,7 @@ export function Marketplace({ area, setArea, nearby, setNearby }) {
               setLocationError('');
               setLocationOpen(false);
             }}>
-              <label>Pickup area<input key={area} name="area" maxLength="80" placeholder="Neighbourhood or city" defaultValue={area}
-                list={demoMode ? 'demo-areas' : undefined} /></label>
-              {demoMode && <datalist id="demo-areas">{Object.keys(demoAreaLocations).map(city => <option key={city} value={city} />)}</datalist>}
+              <label>Pickup area<input key={area} name="area" maxLength="80" placeholder="Neighbourhood or city" defaultValue={area} /></label>
               <button>Set area</button>
             </form>
             <div className="actions">
@@ -289,7 +247,6 @@ export function Marketplace({ area, setArea, nearby, setNearby }) {
         <FoodSearch onSearch={search} />
         <Link className="button secondary market-filter-link" to={explore() + '#browse-filters'}><Icon name="filter" size={16} /> Filters</Link>
       </div>
-    </section>
     {owners.includes(user.role) && <section className="market-surplus" aria-labelledby="market-surplus-heading">
       <h2 id="market-surplus-heading">Have surplus food?</h2>
       <div className="actions">
@@ -297,8 +254,10 @@ export function Marketplace({ area, setArea, nearby, setNearby }) {
         <Link className="button secondary" to="/listings/new?type=donation"><Icon name="donation" size={16} /> Donate Food</Link>
       </div>
     </section>}
+    </div>
+    <img className="market-illustration" src="/illustrations/market-pickup.svg" alt="" width="256" height="176" />
+    </section>
     {isNgo && <p className="muted market-role-note">Track your collections in <Link to="/requests">My Requests</Link>.
-      {demoMode && <> <Link to="/settings#demo-accounts">Switch demo account</Link></>}
     </p>}
     <CategoryStrip explore={explore()} />
     {loading ? <p role="status">Loading food listings…</p> : <>
@@ -315,10 +274,7 @@ export function Marketplace({ area, setArea, nearby, setNearby }) {
       <div className="heading"><h2>Upcoming events</h2><Link to="/events">Explore events</Link></div>
       {!events.data && <p role={events.error ? 'alert' : 'status'}>{events.error || 'Loading events…'}</p>}
       {upcoming?.length === 0 && <p>No upcoming events yet.</p>}
-      {upcoming?.map(event => <div className="market-event" key={event.id}>
-        <Link className="with-icon" to={'/events/' + event.id}><Icon name="calendar" size={16} />{event.name}</Link><span>{event.area} · {formatDate(event.startsAt)}</span>
-        <small>{event.remainingSeats ? event.remainingSeats + ' seats available' : 'Full'}</small>
-      </div>)}
+      {upcoming?.length > 0 && <UpcomingEventCards events={upcoming} />}
     </section>
     {user.role !== 'admin' && <MarketActivity />}
   </>;
@@ -354,42 +310,30 @@ function MarketActivity() {
 
 export function AccountNavigation() {
   const { user } = useAuth();
-  const location = useLocation();
+  const { pathname } = useLocation();
   const navigate = useNavigate();
-  const sharing = owners.includes(user.role);
-  const collecting = receivers.includes(user.role);
-  const groups = [
-    ['Overview', [['Overview', '/activity', 'activity']]],
-    ['Food sharing', sharing ? [['My Listings', '/listings/manage', 'box'], ['Incoming Requests', '/incoming', 'inbox']] : []],
-    ['Food collection', [
-      ...(collecting ? [['My Requests', '/requests', 'inbox']] : []),
-      ...(sharing || collecting ? [['Pickups', '/pickups', 'location'], ['Collection History', '/collection-history', 'clock']] : []),
-      ...(collecting ? [['Saved Food', '/saved', 'heart']] : []),
-    ]],
-    ['Community', [
-      ...(sharing || collecting ? [['Messages', '/messages', 'chat']] : []),
-      ...(collecting ? [['My Events', user.role === 'organiser' ? '/events/mine' : '/events/joined', 'calendar']] : []),
-      ...(sharing || collecting ? [['Personal Impact', '/my-impact', 'activity']] : []),
-    ]],
-    ['Account', [['Notifications', '/notifications', 'bell'], ['Profile', '/profile', 'user'], ['Settings', '/settings', 'settings']]],
-  ];
-  function destination(path) {
-    return path === '/saved' && user.role === 'ngo' ? '/saved?type=donation' : path;
-  }
-
+  const publishes = owners.includes(user.role);
+  const collects = receivers.includes(user.role);
+  const links = [['Overview', '/activity', 'activity']];
+  if (publishes) links.push(['My Listings', '/listings/manage', 'box']);
+  if (collects) links.push(
+    ['Requests', '/requests', 'inbox', ['/incoming']],
+    ['Collections', '/pickups', 'location', ['/collection-history']],
+    ['Saved Food', '/saved', 'heart'],
+    ['Messages', '/messages', 'chat'],
+    ['My Events', user.role === 'organiser' ? '/events/mine' : '/events/joined', 'calendar', ['/events/joined']],
+    ['My Impact', '/my-impact', 'activity'],
+  );
+  const current = links.find(([, path, , aliases]) => path === pathname || aliases?.includes(pathname))?.[1];
   return <aside className="account-sidebar">
     <nav aria-label="My Activity sections" className="account-sections">
-      {groups.filter(([, links]) => links.length).map(([heading, links]) => <section key={heading} aria-label={heading}>
-        {heading !== 'Overview' && <h2>{heading}</h2>}
-        {links.map(([label, to, icon]) => <Link className="with-icon" key={to} to={destination(to)} aria-current={location.pathname === to ? 'page' : undefined}>
-          <Icon name={icon} size={17} />{label}
-        </Link>)}
-      </section>)}
+      {links.map(([label, path, icon]) => <Link className="with-icon" key={path} to={path} aria-current={current === path ? 'page' : undefined}>
+        <Icon name={icon} size={17} />{label}
+      </Link>)}
     </nav>
-    <label className="account-section-picker">Account section<select value={location.pathname} onChange={event => navigate(destination(event.target.value))}>
-      {groups.filter(([, links]) => links.length).map(([heading, links]) => <optgroup key={heading} label={heading}>
-        {links.map(([label, to]) => <option key={to} value={to}>{label}</option>)}
-      </optgroup>)}
+    <label className="account-section-picker">Account section<select value={current || ''} onChange={event => navigate(event.target.value)}>
+      {!current && <option value="" disabled>Choose a workspace</option>}
+      {links.map(([label, path]) => <option key={path} value={path}>{label}</option>)}
     </select></label>
   </aside>;
 }
@@ -539,7 +483,7 @@ function CollectionHistory({ items, to }) {
   return <section className="dashboard-section">
     <div className="heading"><h2>Recent collections</h2><Link to={to}>View history</Link></div>
     {items?.length === 0 && <p>Completed collections will appear here.</p>}
-    {recent?.slice(0, 3).map(item => <div className="record" key={item.id}><div><strong>{item.listingName}</strong><small className="record-reference">Request #{item.id}</small></div><span>{foodQuantity(item.quantity, item.unit)}</span></div>)}
+    {recent?.slice(0, 3).map(item => <div className="record" key={item.id}><strong>{item.listingName}</strong><span>{foodQuantity(item.quantity, item.unit)}</span></div>)}
   </section>;
 }
 

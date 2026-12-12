@@ -1,8 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { demoApi } from './demo';
-
-// Demo data is available only when explicitly enabled on the Vite dev server.
-export const demoMode = import.meta.env.DEV && import.meta.env.VITE_GRABLY_MODE === 'demo';
+export const localFixtures = ['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname);
 
 export const roleNames = { donor: 'Donor / Seller', receiver: 'Receiver / Buyer', ngo: 'NGO', organiser: 'Event organiser', admin: 'Administrator' };
 export const owners = ['donor', 'receiver', 'organiser'];
@@ -16,10 +13,6 @@ export function startApiSession() {
 }
 
 export async function api(path, options = {}) {
-  return demoMode ? demoApi(path, options) : connectedApi(path, options);
-}
-
-async function connectedApi(path, options) {
   const session = apiSession;
   const init = { method: options.method || 'GET', signal: options.signal, credentials: 'same-origin' };
   if (options.body instanceof FormData) init.body = options.body;
@@ -94,15 +87,6 @@ export function useResource(path, accountId) {
       });
     return () => controller.abort();
   }, [path, accountId, version]);
-  useEffect(() => {
-    if (!demoMode || !path) return;
-    window.addEventListener('grably-demo-update', reload);
-    window.addEventListener('storage', reload);
-    return () => {
-      window.removeEventListener('grably-demo-update', reload);
-      window.removeEventListener('storage', reload);
-    };
-  }, [path, reload]);
   const current = result && result.path === path && result.accountId === accountId;
   return {
     data: current ? result.data : null,

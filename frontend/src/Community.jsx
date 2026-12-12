@@ -1,8 +1,9 @@
 import { useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
-import { api, demoMode, formatDate, localDate, receivers, roleNames, useClock, useResource } from './api';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { api, localFixtures, formatDate, localDate, receivers, roleNames, useClock, useResource } from './api';
 import { ConfirmButton, useAuth } from './auth';
-import { Icon } from './Icons';
+import { WorkspaceTabs } from './components/WorkspaceTabs';
+import { EventCard } from './components/UpcomingEventCards';
 
 function eventStatus(event, now) {
   if (event.cancelled) return 'Cancelled';
@@ -37,14 +38,16 @@ export function Events({ mine = false, joined = false }) {
   }
 
   return <>
-    <h1>{mine ? 'My events' : joined ? 'My joined events' : 'Community events'}</h1>
+    <h1>{mine || joined ? 'My events' : 'Community events'}</h1>
+    {(mine || joined) && user?.role === 'organiser' && <WorkspaceTabs label="My events"
+      links={[[ '/events/mine', 'Organised'], ['/events/joined', 'Joined']]} />}
     {(!mine && !joined || user && receivers.includes(user.role)) && <div className="event-toolbar">
       {!mine && !joined && <label className="event-search">Search events<input value={search} onChange={event => setSearch(event.target.value)} placeholder="Event, organiser or area" maxLength="100" /></label>}
       {receivers.includes(user?.role) && <div className="flex flex-wrap gap-3">
         {joined ? <Link className="button secondary" to="/events">Browse events</Link>
-          : <Link className="button secondary" to="/events/joined">My joined events</Link>}
+          : !mine && <Link className="button secondary" to="/events/joined">My joined events</Link>}
         {user.role === 'organiser' && <>
-          <Link className="button secondary" to={mine ? '/events' : '/events/mine'}>{mine ? 'Browse events' : 'Manage events'}</Link>
+          {!joined && <Link className="button secondary" to={mine ? '/events' : '/events/mine'}>{mine ? 'Browse events' : 'Manage events'}</Link>}
           <Link className="button" to="/events/new">Create event</Link>
         </>}
       </div>}
@@ -55,13 +58,8 @@ export function Events({ mine = false, joined = false }) {
       : joined ? <>You haven’t joined any events. <Link to="/events">Browse upcoming events</Link></> : 'No upcoming events.'}</p>}
     {data?.length > 0 && matches.length === 0 && <p className="panel">No events match your search.</p>}
     {matches && <div className="cards event-grid">
-      {matches.map(item => <article className="panel event-card" key={item.id}>
-        <h2><Link to={'/events/' + item.id}>{item.name}</Link></h2>
-        <p className="event-date with-icon"><Icon name="calendar" size={16} /> {item.area} · {formatDate(item.startsAt)}</p>
-        <p className="muted">Organised by {item.organiserName || 'a community organiser'}</p>
-        <p>{item.description}</p>
-        <p className="event-capacity">{eventStatus(item, now)}{!item.cancelled && Date.parse(item.startsAt) > now &&
-          ' · ' + item.remainingSeats + ' of ' + item.maxSeats + ' seats available'}</p>
+      {matches.map(item => <EventCard key={item.id} event={item} status={eventStatus(item, now)}
+        showSeats={!item.cancelled && Date.parse(item.startsAt) > now}>
         {item.joined && !item.cancelled && <p className="badge">Joined</p>}
         {mine && <p>{item.joinedCount} joined</p>}
         {mine && !item.cancelled && <div className="flex flex-wrap gap-3">
@@ -71,7 +69,7 @@ export function Events({ mine = false, joined = false }) {
           </>}
           {Date.parse(item.endsAt) <= Date.now() && <Link className="button" to={'/listings/new?event=' + item.id}>Donate leftovers</Link>}
         </div>}
-      </article>)}
+      </EventCard>)}
     </div>}
   </>;
 }
@@ -106,31 +104,35 @@ export function EventDetails() {
   </p>;
   const status = eventStatus(event, now);
   const ownsEvent = user?.id === event.organiserId;
-  return <section className="panel event-detail">
+  return <section className="event-detail">
     <Link className="back-link" to="/events">Back to events</Link>
     <div className="event-detail-grid">
-      <div>
+      <img className="event-detail-art" src="/illustrations/community-event.svg" alt="" width="360" height="280" />
+      <header className="event-summary">
+        <p className="event-detail-status">{status}</p>
         <h1>{event.name}</h1>
         <p className="muted">Organised by {event.organiserName || 'a community organiser'}</p>
-        <p>{event.description}</p>
-      </div>
-      <dl className="event-facts">
-        <div><dt>Area</dt><dd>{event.area}</dd></div>
-        {(ownsEvent || event.joined) && <div><dt>Venue</dt><dd>{event.venue || 'No detailed venue was provided.'}</dd></div>}
-        <div><dt>When</dt><dd>{formatDate(event.startsAt)} to {formatDate(event.endsAt)}</dd></div>
-        <div><dt>Seats</dt><dd>{event.cancelled ? 'Cancelled' : event.remainingSeats + ' of ' + event.maxSeats + ' seats available'}</dd></div>
-        <div><dt>Status</dt><dd>{status}</dd></div>
-      </dl>
+        <dl className="event-facts">
+          <div><dt>When</dt><dd><time dateTime={event.startsAt}>{formatDate(event.startsAt)}</time> to <time dateTime={event.endsAt}>{formatDate(event.endsAt)}</time></dd></div>
+          <div><dt>Area</dt><dd>{event.area}</dd></div>
+          <div><dt>Seats</dt><dd>{event.cancelled ? 'Cancelled' : event.remainingSeats + ' of ' + event.maxSeats + ' seats available'}</dd></div>
+        </dl>
+        {failure && <p className="notice error" role="alert">{failure}</p>}
+        {receivers.includes(user?.role) && (event.joined || joinedId === id) && <p className="notice" role="status">{event.cancelled ? 'You had joined this event before it was cancelled.' : 'You’ve joined this event.'} <Link to="/events/joined">My joined events</Link></p>}
+        {(!user || receivers.includes(user.role)) && !event.joined && joinedId !== id && !ownsEvent && status === 'Upcoming' && <div className="actions">{user
+          ? <button disabled={busy} onClick={join}>{busy ? 'Joining…' : 'Join event'}</button>
+          : <Link className="button" to="/login" state={{ from: '/events/' + id }}>Sign in to join</Link>}</div>}
+      </header>
     </div>
-    {failure && <p className="notice error" role="alert">{failure}</p>}
-    {receivers.includes(user?.role) && (event.joined || joinedId === id) && <p className="notice" role="status">{event.cancelled ? 'You had joined this event before it was cancelled.' : 'You’ve joined this event.'} <Link to="/events/joined">My joined events</Link></p>}
-    {(!user || receivers.includes(user.role)) && !event.joined && joinedId !== id && !ownsEvent && status === 'Upcoming' && (user
-        ? <button disabled={busy} onClick={join}>{busy ? 'Joining…' : 'Join event'}</button>
-        : <Link className="button" to="/login" state={{ from: '/events/' + id }}>Sign in to join</Link>)}
-    {ownsEvent && !event.cancelled && Date.parse(event.startsAt) > now &&
-      <Link className="button secondary" to={'/events/' + event.id + '/edit'}>Edit event</Link>}
-    {ownsEvent && status === 'Completed' &&
-      <Link className="button" to={'/listings/new?event=' + event.id}>Donate leftovers</Link>}
+    <section className="event-description">
+      <h2>About this event</h2><p>{event.description}</p>
+      {(ownsEvent || event.joined) && <><h3>Venue</h3><p>{event.venue || 'No detailed venue was provided.'}</p></>}
+      {ownsEvent && !event.cancelled && Date.parse(event.startsAt) > now && <div className="actions">
+        <Link className="button secondary" to={'/events/' + event.id + '/edit'}>Edit event</Link>
+        <Link className="button secondary" to="/events/mine">Manage events</Link>
+      </div>}
+      {ownsEvent && status === 'Completed' && <Link className="button" to={'/listings/new?event=' + event.id}>Donate leftovers</Link>}
+    </section>
   </section>;
 }
 
@@ -216,8 +218,12 @@ function Stats({ data }) {
 }
 
 export function Impact() {
-  const { data, error } = useResource(demoMode ? '/impact' : '/impact?excludeDemo=1');
-  return <><h1>Food-sharing impact</h1>{data ? <Stats data={data} /> : <p role={error ? 'alert' : 'status'}>{error || 'Loading impact…'}</p>}</>;
+  const [params] = useSearchParams();
+  const sample = localFixtures && params.get('view') === 'demo';
+  const { data, error } = useResource(sample ? '/impact?demoOnly=1' : '/impact?excludeDemo=1');
+  return <><h1>{sample ? 'Demonstration impact' : 'Food-sharing impact'}</h1>
+    {localFixtures && <Link to={sample ? '/impact' : '/impact?view=demo'}>{sample ? 'View community impact' : 'View synthetic demonstration totals'}</Link>}
+    {data ? <Stats data={data} /> : <p role={error ? 'alert' : 'status'}>{error || 'Loading impact…'}</p>}</>;
 }
 
 function AdminStats({ data }) {

@@ -48,6 +48,12 @@ label small { font-weight: 600; }
 .food-card-photo { width: 100%; height: 100%; object-fit: contain; display: block; }
 .photo-fallback { display: grid; place-items: center; color: var(--muted); background: var(--soft); }
 .food-card-media .photo-fallback { width: 100%; height: 100%; }
+.photo-fallback { place-content: center; gap: 4px; text-align: center; }
+.photo-fallback small { font-size: .75rem; }
+.workspace-tabs { display: flex; flex-wrap: wrap; justify-content: flex-start; gap: 8px; border-bottom: 1px solid var(--line); }
+.workspace-tabs a { padding: 8px 12px; border-bottom: 2px solid transparent; color: var(--muted); text-decoration: none; }
+.workspace-tabs a[aria-current="page"] { border-bottom-color: var(--accent); color: var(--accent); font-weight: 700; }
+.workspace-tabs a:hover { background: var(--soft); color: var(--ink); }
 .expiry-badge, .food-card-status { position: absolute; left: 8px; bottom: 8px; display: inline-flex; align-items: center; gap: 4px; margin: 0; padding: 3px 9px; border-radius: 999px; font-size: .75rem; font-weight: 700; background: var(--surface); color: var(--ink); }
 .expiry-badge.expiry-soon { background: #b3261e; color: #fff; }
 .food-card-status { background: #3a3a3a; color: #fff; }
@@ -100,6 +106,14 @@ label small { font-weight: 600; }
 
 /* ---------- Toolbar chips, tabs, segmented controls ---------- */
 .view-toggle button, .quick-filters button, .request-tabs a, .request-tabs button, .filter-chips > * { border-radius: 999px; }
+.filter-category-art { flex: none; }
+.filter-choices label:has(.filter-category-art) { border: 1px solid transparent; border-radius: var(--control-radius); padding: 4px; }
+.filter-choices label:has(.filter-category-art):has(input:checked) {
+  background: var(--hover-green);
+  border-color: var(--accent);
+  color: var(--ink);
+  font-weight: 600;
+}
 .view-toggle [aria-pressed="true"], .quick-filters [aria-pressed="true"], .request-tabs [aria-current], .request-tabs [aria-selected="true"] { background: var(--accent); color: var(--button-ink); border-color: var(--accent); }
 .segmented { display: inline-flex; padding: 4px; gap: 4px; border: 1.5px solid var(--line); border-radius: 999px; background: var(--surface); }
 .segmented button { border: 0; padding: 8px 18px; background: transparent; color: var(--ink); }

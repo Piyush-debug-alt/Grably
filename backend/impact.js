@@ -25,14 +25,14 @@ async function backfillOrderClassifications() {
   }
 }
 
-async function stats(excludeDemo = false) {
-  const filters = excludeDemo ? { demo: { $ne: true } } : {};
+async function stats(excludeDemo = false, demoOnly = false) {
+  const filters = demoOnly ? { demo: true } : excludeDemo ? { demo: { $ne: true } } : {};
   const [listings, orders, events] = await Promise.all([
     Listing.aggregate([{ $match: filters }, { $group: {
       _id: { type: '$type', audience: { $ifNull: ['$audience', 'people'] } }, count: { $sum: 1 },
     } }]),
     sql("SELECT audience, listing_type, demo, unit, quantity FROM orders WHERE status='collected'" +
-      (excludeDemo ? ' AND (demo=FALSE OR demo IS NULL)' : '')),
+      (demoOnly ? ' AND demo=TRUE' : excludeDemo ? ' AND (demo=FALSE OR demo IS NULL)' : '')),
     Event.countDocuments(filters),
   ]);
   const count = (type, audience) => listings.find(row => row._id.type === type && row._id.audience === audience)?.count || 0;
@@ -61,7 +61,7 @@ function quantities(orders) {
 }
 
 async function impact(req, res) {
-  res.json(await stats(req.query.excludeDemo === '1'));
+  res.json(await stats(req.query.excludeDemo === '1', req.query.demoOnly === '1'));
 }
 
 admin.get('/users', async (req, res) => {
