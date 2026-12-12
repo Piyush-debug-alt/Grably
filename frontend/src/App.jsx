@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { Link, Navigate, NavLink, Outlet, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
-import { AccountForm, Protected, useAuth } from './auth';
+import { accountHome, AccountForm, Protected, useAuth } from './auth';
 import { Activity, AccountNavigation, Marketplace, Notifications, Profile, Saved, Settings, PersonalImpact } from './Account';
 import { demoMode, owners, receivers, roleNames, useResource } from './api';
 import { Browse, CreateListing, EditListing, ListingDetails, ManageListings } from './Listings';
@@ -145,14 +145,15 @@ export default function App() {
   }
 
   const themeLabel = theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode';
-  const homePath = user ? '/marketplace' : '/';
-  const teamLink = homePath + '#team';
+  const homePath = user ? accountHome(user) : '/';
+  const teamLink = (user ? '/marketplace' : '/') + '#team';
+  const isAdmin = user?.role === 'admin';
   const fullWidthHome = location.pathname === '/' || (user && location.pathname === '/marketplace');
   const activeSection = location.pathname === '/' ? location.hash.slice(1) || 'top' : '';
   const homeTargets = { food: '/browse', upcoming: '/events', how: '/help#how', about: '/help#about',
     faq: '/help#faq', safety: '/help#safety', privacy: '/help#privacy', reporting: '/help#reporting', team: teamLink };
   const home = loading ? <p role="status" className="shell">Loading Grably…</p>
-    : user ? <Navigate to={Object.hasOwn(homeTargets, activeSection) ? homeTargets[activeSection] : '/marketplace'} replace /> : <Home />;
+    : user ? <Navigate to={Object.hasOwn(homeTargets, activeSection) ? homeTargets[activeSection] : homePath} replace /> : <Home />;
   const themeControl = <button className="secondary theme-toggle" aria-label={themeLabel} title={themeLabel} onClick={toggleTheme}>
     <svg key={theme} width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
       {theme === 'dark' ? <><circle cx="12" cy="12" r="4" /><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5" /></>
@@ -161,7 +162,7 @@ export default function App() {
   </button>;
   const navigation = <header className={user ? 'site-header marketplace-header' : 'site-header'}>
       <div className="shell header-inner">
-        <Link to={user ? '/marketplace' : '/#top'} className="brand">Grably</Link>
+        <Link to={user ? homePath : '/#top'} className="brand">Grably</Link>
         <button id="menu-toggle" className="menu-toggle secondary" aria-expanded={menu} aria-controls="main-navigation" onClick={() => { setMenu(!menu); setAccountPanel(''); }}>{menu ? 'Close menu' : 'Menu'}</button>
         <nav id="main-navigation" className={menu ? 'expanded' : ''} aria-label="Main navigation"
           onKeyDown={event => {
@@ -171,11 +172,11 @@ export default function App() {
             }
           }}>
           {user ? <>
-            <Link to="/marketplace" aria-current={location.pathname === '/marketplace' && !location.hash ? 'page' : undefined}>Home</Link>
+            <Link to={homePath} aria-current={location.pathname === homePath && !location.hash ? 'page' : undefined}>{isAdmin ? 'Administration' : 'Home'}</Link>
             <NavLink to={user.role === 'ngo' ? '/browse?type=donation' : '/browse'}>Explore Food</NavLink>
             <NavLink to="/events" end>Events</NavLink>
-            <NavLink to="/activity">My Activity</NavLink>
-            <Link to={teamLink} aria-current={location.pathname === homePath && location.hash === '#team' ? 'location' : undefined}>Our Team</Link>
+            {!isAdmin && <NavLink to="/activity">My Activity</NavLink>}
+            <Link to={teamLink} aria-current={location.pathname === '/marketplace' && location.hash === '#team' ? 'location' : undefined}>Our Team</Link>
           </> : homeLinks.map(([section, label]) => <Link key={section} to={'/#' + section}
             aria-current={activeSection === section ? 'location' : undefined}>{label}</Link>)}
         </nav>
@@ -207,18 +208,18 @@ export default function App() {
           <Route path="/activity" element={<Activity notifications={notifications} />} />
           <Route path="/profile" element={<Profile />} />
           <Route path="/settings" element={<Settings theme={theme} toggleTheme={toggleTheme} />} />
-          <Route path="/saved" element={<Saved />} />
+          <Route path="/saved" element={<Protected roles={receivers}><Saved /></Protected>} />
           <Route path="/listings/manage" element={<Protected roles={owners}><ManageListings /></Protected>} />
           <Route path="/requests" element={<Protected roles={receivers}><Requests key="mine" /></Protected>} />
           <Route path="/incoming" element={<Protected roles={owners}><Requests key="incoming" incoming /></Protected>} />
-          <Route path="/pickups" element={<Protected roles={[...owners, ...receivers]}><PickupRequests key="pickups" /></Protected>} />
-          <Route path="/collection-history" element={<Protected roles={[...owners, ...receivers]}><PickupRequests key="history" history /></Protected>} />
+          <Route path="/pickups" element={<Protected roles={receivers}><PickupRequests key="pickups" /></Protected>} />
+          <Route path="/collection-history" element={<Protected roles={receivers}><PickupRequests key="history" history /></Protected>} />
           <Route path="/notifications" element={<Notifications resource={notifications} page />} />
-          <Route path="/my-impact" element={<PersonalImpact />} />
-          <Route path="/events/joined" element={<Events key="joined" joined />} />
+          <Route path="/my-impact" element={<Protected roles={receivers}><PersonalImpact /></Protected>} />
+          <Route path="/events/joined" element={<Protected roles={receivers}><Events key="joined" joined /></Protected>} />
           <Route path="/events/mine" element={<Protected roles={['organiser']}><Events key="mine" mine /></Protected>} />
         </Route>
-        <Route element={<Protected><Workspace {...workspace} type="messaging" /></Protected>}>
+        <Route element={<Protected roles={receivers}><Workspace {...workspace} type="messaging" /></Protected>}>
           <Route path="/messages" element={<Messages />} />
           <Route path="/chat/:id" element={<ChatRoute />} />
         </Route>
@@ -233,7 +234,7 @@ export default function App() {
           <Route path="/" element={home} />
           <Route path="/help" element={<Help />} />
           <Route path="/browse" element={<Browse nearby={nearby} setNearby={setNearby} />} />
-          <Route path="/dashboard" element={<Protected><Navigate to="/marketplace" replace /></Protected>} />
+          <Route path="/dashboard" element={<Protected><Navigate to={homePath} replace /></Protected>} />
           <Route path="/marketplace" element={<Protected>
             <div className="shell content market-content"><Marketplace nearby={nearby} setNearby={setNearby} area={area} setArea={setArea} /></div>
             <Team />

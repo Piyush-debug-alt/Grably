@@ -1,6 +1,6 @@
 const express = require('express');
 const { Event } = require('./models');
-const { authenticate, allow, userFromCookie } = require('./auth');
+const { authenticate, allow, customer, userFromCookie } = require('./auth');
 const { fail, text, date, number, mongoId } = require('./validation');
 const { sql, transaction, notify } = require('./database');
 
@@ -48,7 +48,7 @@ router.get('/mine', authenticate, organisers, async (req, res) => {
   res.json(events.map(item => publicEvent(item, req.user.id)));
 });
 
-router.get('/joined', authenticate, async (req, res) => {
+router.get('/joined', authenticate, customer, async (req, res) => {
   const events = await Event.find({ participants: req.user.id }).sort({ startsAt: -1 }).limit(100).lean();
   res.json(events.map(item => publicEvent(item, req.user.id)));
 });
@@ -104,7 +104,7 @@ router.delete('/:id', authenticate, organisers, async (req, res) => {
   res.status(204).end();
 });
 
-router.post('/:id/join', authenticate, async (req, res) => {
+router.post('/:id/join', authenticate, customer, async (req, res) => {
   // Ownership, availability, duplicates and capacity are checked in one atomic update.
   const item = await Event.findOneAndUpdate({
     _id: mongoId(req.params.id), organiserId: { $ne: req.user.id }, cancelled: false,

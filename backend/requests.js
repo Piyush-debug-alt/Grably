@@ -2,12 +2,12 @@ const express = require('express');
 const cron = require('node-cron');
 const { Listing, Message } = require('./models');
 const { sql, transaction, lockListing, cache, notify } = require('./database');
-const { authenticate, listingOwner, foodRequester } = require('./auth');
+const { authenticate, listingOwner, customer } = require('./auth');
 const { invalidate } = require('./listings');
 const { fail, mongoId, sqlId } = require('./validation');
 
 const router = express.Router();
-router.use(authenticate);
+router.use(authenticate, customer);
 
 function checkAvailable(item) {
   if (!item || item.status !== 'available' || item.expiresAt <= new Date()) {
@@ -89,7 +89,7 @@ function requestLink(id, incoming = false) {
   return (incoming ? '/incoming' : '/requests') + '#request-' + id;
 }
 
-router.get('/mine', foodRequester, async (req, res) => {
+router.get('/mine', async (req, res) => {
   res.json(await requestList('r.receiver_id', req.user.id));
 });
 
@@ -111,7 +111,7 @@ router.get('/messages/recent', async (req, res) => {
   })));
 });
 
-router.post('/', foodRequester, async (req, res) => {
+router.post('/', async (req, res) => {
   const id = mongoId(req.body?.listingId);
   const requestId = await transaction(async connection => {
     await lockListing(connection, id);

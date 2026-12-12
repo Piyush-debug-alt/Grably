@@ -8,6 +8,7 @@ const os = require('node:os');
 const mongoose = require('mongoose');
 const mysql = require('mysql2/promise');
 const bcrypt = require('bcrypt');
+const jwt = require('jsonwebtoken');
 const { createClient } = require('redis');
 const { io } = require('socket.io-client');
 
@@ -137,7 +138,7 @@ test('Grably with MySQL and MongoDB', { timeout: 90000 }, async t => {
       await call('/auth/me', 401);
       await call('/account/profile', 401);
       await call('/admin/users', 401);
-      for (const fields of [{ email: 'invalid-address' }, { password: 'short' }]) {
+      for (const fields of [{ email: 'invalid-address' }, { password: 'short' }, { name: ' ' }, { passwordConfirmation: 'Mismatch only' }]) {
         await call('/auth/register', 400, { method: 'POST', body: {
           name: 'Receiver', role: 'receiver', email: prefix + '@example.test', password, ...fields,
         } });
@@ -159,7 +160,14 @@ test('Grably with MySQL and MongoDB', { timeout: 90000 }, async t => {
       const signedIn = await call('/auth/login', 200, { method: 'POST', body: { email: adminEmail, password } });
       assert.equal(signedIn.data.role, 'admin');
       admin = signedIn.headers.get('set-cookie').split(';')[0];
-      await call('/auth/me', 200, { cookie: donor.cookie });
+      const restored = await call('/auth/me', 200, { cookie: donor.cookie });
+      assert.equal(restored.data.id, donor.id);
+      assert.ok(restored.data.sessionExpiresAt > Date.now());
+      assert.equal(restored.data.password_hash, undefined);
+      const expiredToken = jwt.sign({}, 'integration-fixture-session-key-00001', {
+        algorithm: 'HS256', issuer: 'grably', subject: String(donor.id), expiresIn: -1,
+      });
+      await call('/auth/me', 401, { cookie: 'grably_session=' + expiredToken });
       await call('/auth/logout', 403, { method: 'POST', cookie: donor.cookie, headers: { Origin: 'https://outside.example.test' } });
       revokedCookie = donor.cookie;
       const logout = await call('/auth/logout', 204, { method: 'POST', cookie: donor.cookie });
@@ -275,7 +283,8 @@ test('Grably with MySQL and MongoDB', { timeout: 90000 }, async t => {
       const { data: mine } = await call('/listings/mine', 200, { cookie: receiver.cookie });
       assert.ok(mine.some(item => item.id === sale.id));
       await call('/requests', 400, { method: 'POST', cookie: receiver.cookie, body: { listingId: sale.id } });
-      await call('/requests', 403, { method: 'POST', cookie: organiser.cookie, body: { listingId: sale.id } });
+      await call('/requests', 201, { method: 'POST', cookie: organiser.cookie, body: { listingId: sale.id } });
+      await call('/requests', 201, { method: 'POST', cookie: ngo.cookie, body: { listingId: sale.id } });
       const { data: request } = await call('/requests', 201, {
         method: 'POST', cookie: donor.cookie, body: { listingId: sale.id },
       });
@@ -370,7 +379,7 @@ test('Grably with MySQL and MongoDB', { timeout: 90000 }, async t => {
 
     await t.test('approval race, pickup privacy, collection, rejection and expiry', async () => {
       await call('/requests', 401, { method: 'POST', body: { listingId: lot.id } });
-      await call('/requests', 403, { method: 'POST', cookie: organiser.cookie, body: { listingId: lot.id } });
+      await call('/requests', 403, { method: 'POST', cookie: admin, body: { listingId: lot.id } });
       await call('/requests', 400, { method: 'POST', cookie: receiver.cookie, body: { listingId: 'invalid' } });
       await call('/requests/pickup/' + lot.id, 401);
       await call('/requests/pickup/' + lot.id, 403, { cookie: receiver.cookie });
@@ -597,6 +606,80 @@ test('Grably with MySQL and MongoDB', { timeout: 90000 }, async t => {
       assert.ok((await call('/account/notifications', 200, { cookie: receiver.cookie })).data.items.some(item => item.message.includes('Saved listing expired')));
       assert.deepEqual((await call('/impact', 200)).data, impact);
       assert.equal(await Message.countDocuments({ requestId: request.id }), 1);
+    });
+    await t.test('role matrix permits customer workflows and restricts administration', async () => {
+      const publishers = [donor, receiver, organiser];
+      const customers = [...publishers, ngo];
+      const eventFields = {
+        name: prefix + ' role check event', description: 'Isolated role fixture', area: 'Sector 17',
+        startsAt: new Date(Date.now() + 3600000).toISOString(), endsAt: new Date(Date.now() + 7200000).toISOString(), maxSeats: 10,
+      };
+      const event = (await call('/events', 201, { method: 'POST', cookie: organiser.cookie, body: eventFields })).data;
+      const otherOrganiser = await register('second-organiser', 'organiser');
+      for (const user of [donor, receiver, ngo, otherOrganiser]) {
+        const joined = await call('/events/' + event.id + '/join', 200, { method: 'POST', cookie: user.cookie });
+        assert.equal(joined.data.joined, true);
+        await call('/events/joined', 200, { cookie: user.cookie });
+      }
+      await call('/events/' + event.id + '/join', 403, { method: 'POST', cookie: admin });
+      await call('/events/joined', 403, { cookie: admin });
+      for (const cookie of [donor.cookie, receiver.cookie, ngo.cookie, admin]) {
+        await call('/events', 403, { method: 'POST', cookie, body: eventFields });
+        await call('/events/mine', 403, { cookie });
+      }
+      const created = [];
+      for (const user of publishers) {
+        for (const type of ['donation', 'sale']) {
+          const listing = (await call('/listings', 201, { method: 'POST', cookie: user.cookie,
+            body: photoForm(formFields({ type, ...(type === 'sale' && { price: 15 }) })) })).data;
+          assert.equal(listing.ownerId, user.id);
+          created.push({ listing, user });
+        }
+        await call('/listings/mine', 200, { cookie: user.cookie });
+        await call('/requests/incoming', 200, { cookie: user.cookie });
+      }
+      for (const cookie of [ngo.cookie, admin]) {
+        for (const type of ['donation', 'sale']) {
+          await call('/listings', 403, { method: 'POST', cookie, body: photoForm(formFields({ type, price: 15 })) });
+        }
+        await call('/listings/mine', 403, { cookie });
+        await call('/requests/incoming', 403, { cookie });
+      }
+      for (const user of customers) {
+        const eligible = created.filter(row => row.user.id !== user.id);
+        const [donation, sale] = eligible;
+        assert.equal(donation.listing.type, 'donation');
+        assert.equal(sale.listing.type, 'sale');
+        await call('/listings', 200, { cookie: user.cookie });
+        await call('/account/saved/' + sale.listing.id, 204, { cookie: user.cookie, method: 'PUT' });
+        assert.ok((await call('/account/saved', 200, { cookie: user.cookie })).data.some(item => item.id === sale.listing.id));
+        await call('/account/saved/' + sale.listing.id, 204, { cookie: user.cookie, method: 'DELETE' });
+        for (const { listing } of [donation, sale]) {
+          const outgoing = await call('/requests', 201, { method: 'POST', cookie: user.cookie, body: { listingId: listing.id } });
+          assert.equal(outgoing.data.status, 'pending');
+          await call('/requests/pickup/' + listing.id, 403, { cookie: user.cookie });
+          const client = socket(user.cookie);
+          await connectSocket(client);
+          assert.equal((await client.timeout(5000).emitWithAck('chat:join', { requestId: outgoing.data.id })).ok, true);
+          client.disconnect();
+        }
+        await call('/requests/mine', 200, { cookie: user.cookie });
+        await call('/admin/stats', 403, { cookie: user.cookie });
+      }
+      const listingId = created[0].listing.id;
+      for (const method of ['PUT', 'DELETE']) await call('/account/saved/' + listingId, 403, { cookie: admin, method });
+      await call('/account/saved', 403, { cookie: admin });
+      await call('/requests/mine', 403, { cookie: admin });
+      await call('/requests/messages/recent', 403, { cookie: admin });
+      await call('/requests/pickup/' + listingId, 403, { cookie: admin });
+      await call('/requests', 403, { method: 'POST', cookie: admin, body: { listingId } });
+      assert.match((await connectSocket(socket(admin), 'connect_error')).message, /cannot use request chat/);
+      await call('/listings/' + listingId, 200, { cookie: admin });
+      await call('/admin/users', 200, { cookie: admin });
+      await call('/admin/stats', 200, { cookie: admin });
+      await call('/account/reports', 200, { cookie: admin });
+      await call('/admin/listings/' + listingId, 204, { cookie: admin, method: 'DELETE' });
+      await call('/listings/' + listingId, 404);
     });
   } finally {
     for (const client of sockets) client.disconnect();

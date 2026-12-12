@@ -6,7 +6,7 @@ const { sql, cache } = require('./database');
 const { fail, text } = require('./validation');
 
 const router = express.Router();
-const roles = ['donor', 'receiver', 'ngo', 'organiser'];
+const customerRoles = ['donor', 'receiver', 'ngo', 'organiser'];
 const cookieName = 'grably_session';
 const sessionMs = 12 * 60 * 60 * 1000;
 const cookieOptions = { httpOnly: true, sameSite: 'lax', path: '/', secure: process.env.COOKIE_SECURE === 'true' };
@@ -27,10 +27,12 @@ function passwordOf(value) {
 }
 
 function issueSession(res, user) {
-  const token = jwt.sign({}, process.env.JWT_SECRET, {
-    algorithm: 'HS256', subject: String(user.id), issuer: 'grably', expiresIn: '12h', jwtid: randomUUID(),
+  const issuedAt = Math.floor(Date.now() / 1000);
+  const token = jwt.sign({ iat: issuedAt }, process.env.JWT_SECRET, {
+    algorithm: 'HS256', subject: String(user.id), issuer: 'grably', expiresIn: sessionMs / 1000, jwtid: randomUUID(),
   });
   res.cookie(cookieName, token, { ...cookieOptions, maxAge: sessionMs });
+  return { ...user, sessionExpiresAt: issuedAt * 1000 + sessionMs };
 }
 
 function readSession(cookie) {
@@ -54,10 +56,8 @@ async function userFromCookie(cookie, forSocket = false) {
   const [user] = await sql(`SELECT u.id, u.name, u.email, u.role, u.donor_kind AS donorKind
     FROM users u WHERE u.id=? AND NOT EXISTS (SELECT 1 FROM revoked_sessions WHERE token_hash=?)`, [Number(payload.sub), key]);
   if (!user) fail(401, 'Sign in again.');
-  if (forSocket) {
-    user.sessionExpiresAt = payload.exp * 1000;
-    user.sessionKey = key;
-  }
+  user.sessionExpiresAt = payload.exp * 1000;
+  if (forSocket) user.sessionKey = key;
   return user;
 }
 
@@ -93,7 +93,10 @@ router.post('/register', limitAuth, async (req, res) => {
   const name = text(input.name, 'Name', 80);
   const email = emailOf(input.email);
   const password = passwordOf(input.password);
-  if (!roles.includes(input.role)) fail(400, 'Choose a valid account role.');
+  if (input.passwordConfirmation !== undefined && input.passwordConfirmation !== password) {
+    fail(400, 'The passwords do not match.');
+  }
+  if (!customerRoles.includes(input.role)) fail(400, 'Choose a valid account role.');
   const donorKind = input.role === 'donor' ? input.donorKind : null;
   if (input.role === 'donor' && !['household', 'restaurant'].includes(donorKind)) fail(400, 'Choose a donor category.');
   const hash = await bcrypt.hash(password, 12);
@@ -106,8 +109,7 @@ router.post('/register', limitAuth, async (req, res) => {
     throw error;
   }
   const user = { id: result.insertId, name, email, role: input.role, donorKind };
-  issueSession(res, user);
-  res.status(201).json(user);
+  res.status(201).json(issueSession(res, user));
 });
 
 router.post('/login', limitAuth, async (req, res) => {
@@ -117,8 +119,7 @@ router.post('/login', limitAuth, async (req, res) => {
   const password = passwordOf(input.password);
   if (!user || !await bcrypt.compare(password, user.password_hash)) fail(401, 'Incorrect email or password.');
   delete user.password_hash;
-  issueSession(res, user);
-  res.json(user);
+  res.json(issueSession(res, user));
 });
 
 router.post('/logout', async (req, res) => {
@@ -153,7 +154,7 @@ async function setupAdmin() {
 }
 
 const listingOwner = allow('donor', 'receiver', 'organiser');
-const foodRequester = allow('donor', 'receiver', 'ngo');
+const customer = allow(...customerRoles);
 
 async function requireActiveSession(user) {
   if (user.sessionExpiresAt <= Date.now()) fail(401, 'Sign in again.');
@@ -161,4 +162,4 @@ async function requireActiveSession(user) {
   if (revoked) fail(401, 'Sign in again.');
 }
 
-module.exports = { router, authenticate, allow, listingOwner, foodRequester, userFromCookie, setupAdmin, requireActiveSession };
+module.exports = { router, authenticate, allow, listingOwner, customer, customerRoles, userFromCookie, setupAdmin, requireActiveSession };

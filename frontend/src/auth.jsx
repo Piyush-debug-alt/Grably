@@ -1,10 +1,20 @@
 import { createContext, useContext, useEffect, useRef, useState } from 'react';
 import { Navigate, Link, useLocation, useSearchParams } from 'react-router-dom';
-import { api, demoMode, roleNames } from './api';
+import { api, demoMode, receivers, roleNames, startApiSession } from './api';
 import { demoAccounts } from './demo';
 import { Icon } from './Icons';
 
 const AuthContext = createContext(null);
+const sessionChangeKey = 'grably-session-change';
+
+function notifyOtherTabs() {
+  try {
+    // This is only a change signal. It contains no account details or credentials.
+    localStorage.setItem(sessionChangeKey, crypto.randomUUID());
+  } catch {
+    // The focus check still revalidates the session when storage is unavailable.
+  }
+}
 
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
@@ -12,9 +22,10 @@ export function AuthProvider({ children }) {
   const [connectionError, setConnectionError] = useState('');
   const [savedIds, setSavedIds] = useState([]);
   const [sessionVersion, setSessionVersion] = useState(0);
+  const [sessionNotice, setSessionNotice] = useState('');
   const session = useRef(0);
   function setSession(account) {
-    session.current += 1;
+    session.current = startApiSession();
     setSessionVersion(session.current);
     setSavedIds([]);
     setUser(account);
@@ -26,18 +37,42 @@ export function AuthProvider({ children }) {
   }, []);
   useEffect(() => {
     setSavedIds([]);
-    if (!user?.id) return;
+    if (!receivers.includes(user?.role)) return;
     const version = sessionVersion;
     const controller = new AbortController();
     api('/account/saved', { signal: controller.signal }).then(items => {
       if (!controller.signal.aborted && session.current === version) setSavedIds(items.map(item => item.id));
     }).catch(() => {});
     return () => controller.abort();
-  }, [user?.id, sessionVersion]);
+  }, [user?.id, user?.role, sessionVersion]);
 
   useEffect(() => {
-    function restore(event) {
-      if (!event.persisted) return;
+    if (demoMode || !user?.id) return;
+    const version = sessionVersion;
+    function expire() {
+      if (session.current !== version) return;
+      setSessionNotice('Your session ended. Sign in again to continue.');
+      setSession(null);
+    }
+    function verify() {
+      api('/auth/me').then(account => {
+        if (session.current !== version) return;
+        if (account.id !== user.id || account.sessionExpiresAt !== user.sessionExpiresAt) setSession(account);
+      }).catch(error => { if (error.status === 401) expire(); });
+    }
+    const timer = Number.isFinite(user.sessionExpiresAt)
+      ? window.setTimeout(expire, Math.max(0, user.sessionExpiresAt - Date.now())) : null;
+    window.addEventListener('grably-session-expired', expire);
+    window.addEventListener('focus', verify);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('grably-session-expired', expire);
+      window.removeEventListener('focus', verify);
+    };
+  }, [user?.id, user?.sessionExpiresAt, sessionVersion]);
+
+  useEffect(() => {
+    function restore() {
       setLoading(true);
       setSession(null);
       const version = session.current;
@@ -47,19 +82,33 @@ export function AuthProvider({ children }) {
         if (session.current === version) setLoading(false);
       });
     }
-    window.addEventListener('pageshow', restore);
-    return () => window.removeEventListener('pageshow', restore);
+    function restoreFromHistory(event) {
+      if (event.persisted) restore();
+    }
+    function syncOtherTab(event) {
+      if (event.key === sessionChangeKey) restore();
+    }
+    window.addEventListener('pageshow', restoreFromHistory);
+    window.addEventListener('storage', syncOtherTab);
+    return () => {
+      window.removeEventListener('pageshow', restoreFromHistory);
+      window.removeEventListener('storage', syncOtherTab);
+    };
   }, []);
 
   async function signIn(mode, details) {
     const account = await api('/auth/' + mode, { method: 'POST', body: details });
     setConnectionError('');
+    setSessionNotice('');
     setSession(account);
+    notifyOtherTabs();
   }
 
   async function signOut() {
     await api('/auth/logout', { method: 'POST' });
+    setSessionNotice('');
     setSession(null);
+    notifyOtherTabs();
   }
   async function changeSaved(id, saved) {
     await api('/account/saved/' + id, { method: saved ? 'DELETE' : 'PUT' });
@@ -69,7 +118,7 @@ export function AuthProvider({ children }) {
   function updateProfile(account) {
     if (session.current === sessionVersion && account.id === user?.id) setUser(account);
   }
-  return <AuthContext.Provider value={{ user, setUser: updateProfile, loading, connectionError, signIn, signOut, savedIds, changeSaved, sessionVersion }}>{children}</AuthContext.Provider>;
+  return <AuthContext.Provider value={{ user, setUser: updateProfile, loading, connectionError, sessionNotice, signIn, signOut, savedIds, changeSaved, sessionVersion }}>{children}</AuthContext.Provider>;
 }
 
 export function useAuth() {
@@ -81,35 +130,67 @@ export function Protected({ roles, children }) {
   const location = useLocation();
   if (loading) return <p role="status">Loading account…</p>;
   if (!user) return <Navigate to="/login" state={{ from: location.pathname + location.search + location.hash }} replace />;
-  if (roles && !roles.includes(user.role)) return <p className="notice error" role="alert">This action is available to {roles.map(role => roleNames[role]).join(' or ')} accounts. <Link to="/browse">Explore food</Link></p>;
+  if (roles && !roles.includes(user.role)) return <p className="notice error" role="alert">
+    This page is unavailable for your {roleNames[user.role]} account. <Link to={accountHome(user)}>Go to your home page</Link>
+  </p>;
   return children;
 }
 
+export function accountHome(user) {
+  return user?.role === 'admin' ? '/admin' : '/marketplace';
+}
+
+const returnPages = new Set([
+  '/browse', '/help', '/impact', '/marketplace', '/dashboard', '/activity', '/profile', '/settings',
+  '/saved', '/listings/new', '/listings/manage', '/requests', '/incoming', '/pickups', '/collection-history',
+  '/notifications', '/my-impact', '/messages', '/admin', '/events', '/events/new', '/events/mine', '/events/joined',
+]);
+
+function returnPage(value) {
+  if (typeof value !== 'string' || !value.startsWith('/') || value.startsWith('//') || /[\\\u0000-\u0020]/.test(value)) return null;
+  const url = new URL(value, window.location.origin);
+  if (url.origin !== window.location.origin) return null;
+  const path = url.pathname.replace(/\/$/, '');
+  if (returnPages.has(path) || /^\/(?:listings|events)\/[a-z\d-]+(?:\/edit)?$/i.test(path) || /^\/chat\/\d+$/.test(path)) {
+    return url.pathname + url.search + url.hash;
+  }
+  return null;
+}
+
 const registrationRoles = [
-  ['donor', 'Share or sell surplus food', 'sale'],
-  ['receiver', 'Find food nearby or post your own', 'groceries'],
-  ['ngo', 'Collect donations to redistribute', 'donation'],
-  ['organiser', 'Host events and share leftovers', 'calendar'],
+  ['donor', 'Share or sell household or restaurant surplus, and request food when you need it.', 'sale'],
+  ['receiver', 'Find free or paid food nearby. You can also donate or sell your surplus.', 'groceries'],
+  ['ngo', 'Request free or paid food for redistribution and arrange collection.', 'donation'],
+  ['organiser', 'Host events, donate leftovers, and publish or request food.', 'calendar'],
 ];
 
 export function AccountForm({ register = false }) {
-  const { user, loading, signIn } = useAuth();
+  const { user, loading, signIn, sessionNotice } = useAuth();
   const location = useLocation();
   const [params] = useSearchParams();
   const [role, setRole] = useState(['donor', 'ngo', 'organiser'].includes(params.get('role')) ? params.get('role') : 'receiver');
   const [visible, setVisible] = useState(false);
   const [busy, setBusy] = useState(false);
+  const submitting = useRef(false);
   const [error, setError] = useState('');
   const demoDialog = useRef(null);
+  const intended = returnPage(location.state?.from);
   if (loading) return <p role="status">Loading account…</p>;
-  if (user) return <Navigate to={location.state?.from || '/marketplace'} replace />;
+  if (user) return <Navigate to={intended || accountHome(user)} replace />;
 
   async function authenticate(mode, details) {
-    if (busy) return;
-    if (!demoMode && mode === 'register' && new TextEncoder().encode(details.password).length > 72) {
-      setError('That password is longer than 72 bytes. Shorten it and try again.');
-      return;
+    if (submitting.current) return;
+    if (mode === 'register') {
+      if (!details.name.trim()) return setError('Enter your public display name.');
+      if (!demoMode) {
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(details.email.trim())) return setError('Enter a valid email.');
+        if (details.password.length < 8 || new TextEncoder().encode(details.password).length > 72) {
+          return setError('Use a password of at least 8 characters and at most 72 bytes.');
+        }
+        if (details.password !== details.passwordConfirmation) return setError('The passwords do not match.');
+      }
     }
+    submitting.current = true;
     setBusy(true);
     setError('');
     try {
@@ -117,6 +198,7 @@ export function AccountForm({ register = false }) {
     } catch (failure) {
       setError(failure.message);
     } finally {
+      submitting.current = false;
       setBusy(false);
     }
   }
@@ -126,6 +208,8 @@ export function AccountForm({ register = false }) {
         <div className="auth-title"><h1 id="auth-heading">{register ? 'Create your account' : 'Sign in to Grably'}</h1>
           <p className="muted">{register ? 'Find, share and collect surplus food in your neighbourhood.' : 'Pick up where you left off with listings, requests and pickups.'}</p>
         </div>
+        {sessionNotice && <p role="status" className="notice">{sessionNotice}</p>}
+        {intended && <p className="muted">After signing in, you’ll return to the page you were using.</p>}
         {demoMode && <p id="auth-demo-note" className="auth-demo-note"><strong>Demo</strong> {register
           ? 'Use a fictional display name. This account stays in this browser.'
           : <>Use <code>fakeuser1@example.test</code> and <code>grably-demo</code>. Use only fictional credentials.</>}</p>}
@@ -133,7 +217,10 @@ export function AccountForm({ register = false }) {
           event.preventDefault();
           authenticate(register ? 'register' : 'login', Object.fromEntries(new FormData(event.currentTarget)));
         }} aria-busy={busy} aria-describedby={demoMode ? 'auth-demo-note' : undefined}>
-          {register && <label>{demoMode ? 'Fictional display name' : 'Display name'}<input name="name" maxLength="80" autoComplete={demoMode ? 'off' : 'name'} required /></label>}
+          {register && <label>{demoMode ? 'Fictional display name' : 'Public display name'}
+            <input name="name" maxLength="80" autoComplete="off" aria-describedby="public-name-hint" required />
+            <small id="public-name-hint" className="muted">Use the name people should see on Grably, such as your name or your restaurant, NGO, or event group name.</small>
+          </label>}
           {(!demoMode || !register) && <>
           <label>Email address<span className="auth-input"><Icon name="email" />
             <input type="email" name="email" maxLength="254" autoComplete={demoMode ? 'off' : 'email'} placeholder={demoMode ? 'fakeuser1@example.test' : 'you@example.com'} required />
@@ -143,12 +230,15 @@ export function AccountForm({ register = false }) {
             <div className="auth-input"><Icon name="lock" />
               <input id="password" type={visible ? 'text' : 'password'} name="password" minLength={register ? 8 : undefined}
                 autoComplete={demoMode || register ? 'new-password' : 'current-password'} aria-describedby={register ? 'password-hint' : undefined} required />
-              <button type="button" className="auth-visibility" aria-controls="password" aria-pressed={visible}
+              <button type="button" className="auth-visibility" aria-controls={register ? 'password password-confirmation' : 'password'} aria-pressed={visible}
                 aria-label={visible ? 'Hide password' : 'Show password'} title={visible ? 'Hide password' : 'Show password'}
                 onClick={() => setVisible(!visible)}><Icon name={visible ? 'eyeOff' : 'eye'} /></button>
             </div>
             {register && <small className="muted" id="password-hint">Use at least 8 characters and at most 72 bytes. Some characters use more than one byte.</small>}
           </div>
+          {register && <label htmlFor="password-confirmation">Confirm password
+            <input id="password-confirmation" type={visible ? 'text' : 'password'} name="passwordConfirmation" autoComplete="new-password" required />
+          </label>}
           </>}
           {register && <>
             <fieldset className="role-options">
@@ -186,7 +276,7 @@ export function AccountForm({ register = false }) {
             </div>
           </dialog>
         </>}
-        <p className="auth-switch">{register ? <>Already have an account? <Link state={location.state} to="/login">Sign in</Link></> : <>New to Grably? <Link state={location.state} to="/register">Create an account</Link></>}</p>
+        <p className="auth-switch">{register ? <>Already have an account? <Link state={{ from: intended }} to="/login">Sign in</Link></> : <>New to Grably? <Link state={{ from: intended }} to="/register">Create an account</Link></>}</p>
     </section>
   );
 }
@@ -212,6 +302,8 @@ export function ConfirmButton({ children, prompt, onConfirm, disabled, className
 
 export function SaveButton({ id, onChange, compact = false, name }) {
   const { user, savedIds, changeSaved } = useAuth();
+  const location = useLocation();
+  const from = location.pathname === '/' ? '/listings/' + id : location.pathname + location.search + location.hash;
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const [failed, setFailed] = useState(false);
@@ -219,7 +311,8 @@ export function SaveButton({ id, onChange, compact = false, name }) {
   const label = (saved ? 'Unsave ' : 'Save ') + (name || 'listing');
   if (!user) return <Link className={compact ? 'save-heart' : 'button secondary with-icon save-heart-label'}
     aria-label={name ? 'Sign in to save ' + name : undefined} title="Sign in to save"
-    to="/login" state={{ from: '/listings/' + id }}><Icon name="heart" />{!compact && 'Sign in to save'}</Link>;
+    to="/login" state={{ from }}><Icon name="heart" />{!compact && 'Sign in to save'}</Link>;
+  if (!receivers.includes(user.role)) return null;
   async function toggle() {
     setBusy(true);
     setFailed(false);

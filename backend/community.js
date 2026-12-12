@@ -2,7 +2,7 @@ const express = require('express');
 const { Event, Listing } = require('./models');
 const { sql, transaction } = require('./database');
 const { publicListing, withdraw } = require('./listings');
-const { authenticate, allow } = require('./auth');
+const { authenticate, allow, customer } = require('./auth');
 const { fail, text, mongoId, sqlId } = require('./validation');
 
 const router = express.Router();
@@ -36,7 +36,7 @@ router.patch('/profile', async (req, res) => {
   res.json({ ...req.user, name, organisation, bio, area });
 });
 
-router.get('/saved', async (req, res) => {
+router.get('/saved', customer, async (req, res) => {
   const rows = await sql('SELECT listing_id FROM saved_listings WHERE user_id=? ORDER BY created_at DESC', [req.user.id]);
   const ids = rows.map(row => row.listing_id);
   if (!ids.length) return res.json([]);
@@ -58,14 +58,14 @@ router.get('/saved', async (req, res) => {
   }));
 });
 
-router.put('/saved/:id', async (req, res) => {
+router.put('/saved/:id', customer, async (req, res) => {
   const id = mongoId(req.params.id);
   if (!await Listing.exists({ _id: id, status: { $ne: 'withdrawn' } })) fail(404, 'Listing not found.');
   await sql('INSERT IGNORE INTO saved_listings (user_id, listing_id) VALUES (?, ?)', [req.user.id, id]);
   res.status(204).end();
 });
 
-router.delete('/saved/:id', async (req, res) => {
+router.delete('/saved/:id', customer, async (req, res) => {
   await sql('DELETE FROM saved_listings WHERE user_id=? AND listing_id=?', [req.user.id, mongoId(req.params.id)]);
   res.status(204).end();
 });

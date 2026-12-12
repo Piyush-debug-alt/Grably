@@ -2,7 +2,7 @@ import { createDemo, demoAreaLocations } from './demoData';
 
 const storageKey = 'grably-demo-v1';
 const listingRoles = ['donor', 'receiver', 'organiser'];
-const requestRoles = ['donor', 'receiver', 'ngo'];
+const requestRoles = ['donor', 'receiver', 'ngo', 'organiser'];
 const photos = new Map();
 const samplePhotoOwners = {
   'food-1': 1, 'food-2': 2, 'food-3': 1, 'food-4': 4, 'food-5': 1, 'food-6': 1, 'food-8': 1, 'food-9': 4, 'food-10': 1, 'food-13': 1, 'food-15': 1, 'food-16': 1,
@@ -255,7 +255,7 @@ function listings(state, user, method, id, body, query) {
 }
 
 function requests(state, user, method, id, action, body) {
-  allow(user);
+  allow(user, requestRoles);
   const owned = item => find(state.listings, item.listingId, 'Listing').ownerId === user.id;
   if (method === 'GET' && ['mine', 'incoming'].includes(id)) {
     allow(user, id === 'incoming' ? listingRoles : requestRoles);
@@ -315,7 +315,7 @@ function requests(state, user, method, id, action, body) {
 }
 
 function chat(state, user, method, id, body) {
-  allow(user);
+  allow(user, requestRoles);
   const row = find(state.requests, id, 'Conversation');
   const item = find(state.listings, row.listingId, 'Listing');
   const incoming = item.ownerId === user.id;
@@ -333,7 +333,7 @@ function chat(state, user, method, id, body) {
 function events(state, user, method, id, action, body) {
   if (method === 'GET') {
     if (id === 'mine') allow(user, ['organiser']);
-    if (id === 'joined') allow(user);
+    if (id === 'joined') allow(user, requestRoles);
     if (!id || id === 'mine' || id === 'joined') return state.events.filter(item => {
       if (id === 'mine') return item.organiserId === user.id;
       if (id === 'joined') return item.participants.includes(user.id);
@@ -346,6 +346,7 @@ function events(state, user, method, id, action, body) {
   allow(user);
   const item = id && find(state.events, id, 'Event');
   if (action === 'join') {
+    allow(user, requestRoles);
     if (item.cancelled || item.startsAt <= now()) fail(409, 'This event is no longer taking joins.');
     if (item.organiserId === user.id) fail(400, 'You already organise this event.');
     if (!item.participants.includes(user.id)) {
@@ -384,6 +385,7 @@ function account(state, user, method, section, id, body) {
     return user;
   }
   if (section === 'saved') {
+    allow(user, requestRoles);
     const saved = state.saved[user.id] || [];
     if (method === 'GET') return saved.map(id => state.listings.find(item => item.id === id))
       .filter(item => item && item.status !== 'withdrawn').map(item => listingView(state, item));

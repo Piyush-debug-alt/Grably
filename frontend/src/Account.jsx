@@ -264,7 +264,9 @@ export function Marketplace({ area, setArea, nearby, setNearby }) {
 
   return <>
     <section className="market-search-band">
-      <div><h1>Find food for local pickup</h1><p className="muted">Shop surplus groceries or find a free meal nearby.</p></div>
+      <div><h1>Find food for local pickup</h1><p className="muted">{isNgo
+        ? 'Find free donations or paid food and arrange collection for your organisation.'
+        : 'Shop surplus groceries or find a free meal nearby.'}</p></div>
       <div className="market-tools">
         <details className="market-location" open={locationOpen} onToggle={event => setLocationOpen(event.currentTarget.open)}>
           <summary><Icon name="location" />
@@ -300,7 +302,7 @@ export function Marketplace({ area, setArea, nearby, setNearby }) {
         <Link className="button secondary" to="/listings/new?type=donation"><Icon name="donation" size={16} /> Donate Food</Link>
       </div>
     </section>}
-    {!owners.includes(user.role) && <p className="muted market-role-note">Publishing is available to donor, receiver and event organiser accounts.
+    {isNgo && <p className="muted market-role-note">Track your collections in <Link to="/requests">My Requests</Link>.
       {demoMode && <> <Link to="/settings#demo-accounts">Switch demo account</Link></>}
     </p>}
     <nav className="market-categories" aria-label="Food categories">
@@ -326,7 +328,7 @@ export function Marketplace({ area, setArea, nearby, setNearby }) {
         <small>{event.remainingSeats ? event.remainingSeats + ' seats available' : 'Full'}</small>
       </div>)}
     </section>
-    <MarketActivity />
+    {user.role !== 'admin' && <MarketActivity />}
   </>;
 }
 
@@ -370,11 +372,11 @@ export function AccountNavigation() {
     ['Food collection', [
       ...(collecting ? [['My Requests', '/requests', 'inbox']] : []),
       ...(sharing || collecting ? [['Pickups', '/pickups', 'location'], ['Collection History', '/collection-history', 'clock']] : []),
-      ['Saved Food', '/saved', 'heart'],
+      ...(collecting ? [['Saved Food', '/saved', 'heart']] : []),
     ]],
     ['Community', [
       ...(sharing || collecting ? [['Messages', '/messages', 'chat']] : []),
-      ['My Events', user.role === 'organiser' ? '/events/mine' : '/events/joined', 'calendar'],
+      ...(collecting ? [['My Events', user.role === 'organiser' ? '/events/mine' : '/events/joined', 'calendar']] : []),
       ...(sharing || collecting ? [['Personal Impact', '/my-impact', 'activity']] : []),
     ]],
     ['Account', [['Notifications', '/notifications', 'bell'], ['Profile', '/profile', 'user'], ['Settings', '/settings', 'settings']]],
@@ -423,7 +425,7 @@ export function Activity({ notifications }) {
     <header className="activity-intro"><h1>My activity</h1><p>{user.name} <span className="muted">· {roleNames[user.role]}</span></p>
       {owners.includes(user.role) && <div className="actions"><Link className="button" to="/listings/new?type=sale">Sell food</Link><Link className="button secondary" to="/listings/new?type=donation">Donate food</Link></div>}
     </header>
-    {user.role === 'admin' ? <p>Open saved food or the events you’ve joined above.</p> : <>
+    {user.role === 'admin' ? <p>Review reports, listings, events and users in <Link to="/admin">Administration</Link>.</p> : <>
       {organiser && <OrganiserEvents />}
       {owners.includes(user.role) && <DonorDashboard organiser={organiser} />}
       {receivers.includes(user.role) && <ReceiverDashboard ngo={user.role === 'ngo'} />}

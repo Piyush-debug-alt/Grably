@@ -1,6 +1,6 @@
 const { Server } = require('socket.io');
 const { Message } = require('./models');
-const { userFromCookie, requireActiveSession } = require('./auth');
+const { customerRoles, userFromCookie, requireActiveSession } = require('./auth');
 const { requestParticipant } = require('./requests');
 const { fail, text } = require('./validation');
 const { sql } = require('./database');
@@ -25,6 +25,7 @@ function attachChat(server, origins, app) {
   io.use(async (socket, next) => {
     try {
       socket.data.user = await userFromCookie(socket.handshake.headers.cookie, true);
+      if (!customerRoles.includes(socket.data.user.role)) return next(new Error('This account cannot use request chat.'));
       next();
     } catch {
       next(new Error('Sign in to use chat.'));

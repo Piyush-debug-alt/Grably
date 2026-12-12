@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { api, formatDate, localDate, roleNames, useClock, useResource } from './api';
+import { api, formatDate, localDate, receivers, roleNames, useClock, useResource } from './api';
 import { ConfirmButton, useAuth } from './auth';
 import { Icon } from './Icons';
 
@@ -39,7 +39,7 @@ export function Events({ mine = false, joined = false }) {
   return <>
     <div className="heading">
       <h1>{mine ? 'My events' : joined ? 'My joined events' : 'Community events'}</h1>
-      {user && <div className="flex flex-wrap gap-3">
+      {receivers.includes(user?.role) && <div className="flex flex-wrap gap-3">
         {joined ? <Link className="button secondary" to="/events">Browse events</Link>
           : <Link className="button secondary" to="/events/joined">My joined events</Link>}
         {user.role === 'organiser' && <>
@@ -101,7 +101,9 @@ export function EventDetails() {
     }
   }
 
-  if (!event) return <p role={error ? 'alert' : 'status'}>{error || 'Loading event…'}</p>;
+  if (!event) return <p role={error ? 'alert' : 'status'}>
+    {error ? <>{error} <Link to="/events">Browse other events</Link></> : 'Loading event…'}
+  </p>;
   const status = eventStatus(event, now);
   const ownsEvent = user?.id === event.organiserId;
   return <section className="panel event-detail">
@@ -120,8 +122,8 @@ export function EventDetails() {
       </dl>
     </div>
     {failure && <p className="notice error" role="alert">{failure}</p>}
-    {(event.joined || joinedId === id) && <p className="notice" role="status">{event.cancelled ? 'You had joined this event before it was cancelled.' : 'You’ve joined this event.'} <Link to="/events/joined">My joined events</Link></p>}
-    {!event.joined && joinedId !== id && !ownsEvent && status === 'Upcoming' && (user
+    {receivers.includes(user?.role) && (event.joined || joinedId === id) && <p className="notice" role="status">{event.cancelled ? 'You had joined this event before it was cancelled.' : 'You’ve joined this event.'} <Link to="/events/joined">My joined events</Link></p>}
+    {(!user || receivers.includes(user.role)) && !event.joined && joinedId !== id && !ownsEvent && status === 'Upcoming' && (user
         ? <button disabled={busy} onClick={join}>{busy ? 'Joining…' : 'Join event'}</button>
         : <Link className="button" to="/login" state={{ from: '/events/' + id }}>Sign in to join</Link>)}
     {ownsEvent && !event.cancelled && Date.parse(event.startsAt) > now &&

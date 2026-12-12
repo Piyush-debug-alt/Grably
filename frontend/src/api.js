@@ -8,13 +8,21 @@ export const categories = ['Cooked food', 'Groceries', 'Produce', 'Bakery', 'Oth
 export const units = ['kg', 'L', 'servings', 'items'];
 export const roleNames = { donor: 'Donor / Seller', receiver: 'Receiver / Buyer', ngo: 'NGO', organiser: 'Event organiser', admin: 'Administrator' };
 export const owners = ['donor', 'receiver', 'organiser'];
-export const receivers = ['donor', 'receiver', 'ngo'];
+export const receivers = ['donor', 'receiver', 'ngo', 'organiser'];
+
+let apiSession = 0;
+
+export function startApiSession() {
+  apiSession += 1;
+  return apiSession;
+}
 
 export async function api(path, options = {}) {
   return demoMode ? demoApi(path, options) : connectedApi(path, options);
 }
 
 async function connectedApi(path, options) {
+  const session = apiSession;
   const init = { method: options.method || 'GET', signal: options.signal, credentials: 'same-origin' };
   if (options.body instanceof FormData) init.body = options.body;
   else if (options.body !== undefined) {
@@ -28,6 +36,9 @@ async function connectedApi(path, options) {
   if (response.status === 204) return null;
   const data = await response.json().catch(() => null);
   if (!response.ok || !data) {
+    if (response.status === 401 && !path.startsWith('/auth/') && session === apiSession && !options.signal?.aborted) {
+      window.dispatchEvent(new Event('grably-session-expired'));
+    }
     const error = new Error(data?.message || 'Cannot connect to the Grably backend. Check that the Express server is running.');
     error.status = response.status;
     throw error;
