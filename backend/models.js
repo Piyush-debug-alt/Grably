@@ -28,6 +28,13 @@ const listingSchema = new Schema({
   price: { type: Number, min: 0.01, max: 100000 },
   area: { type: String, required: true, maxlength: 100 },
   pickupAddress: { type: String, required: true, maxlength: 250, select: false },
+  pickupPoint: {
+    type: new Schema({
+      lat: { type: Number, required: true, min: -90, max: 90 },
+      lng: { type: Number, required: true, min: -180, max: 180 },
+    }, { _id: false }),
+    select: false,
+  },
   captureHash: { type: String, required: requiresPhoto, select: false },
   capturedAt: { type: Date, required: requiresPhoto },
   imageUrl: { type: String, required: requiresPhoto },

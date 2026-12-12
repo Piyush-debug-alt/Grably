@@ -25,7 +25,7 @@ const titles = {
 };
 
 export default function App() {
-  const { user, loading, connectionError, signOut } = useAuth();
+  const { user, loading, connectionError, signOut, sessionVersion } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
   const [error, setError] = useState('');
@@ -34,7 +34,7 @@ export default function App() {
   const [accountPanel, setAccountPanel] = useState('');
   const [nearby, setNearby] = useState(null);
   const [area, setArea] = useState('');
-  const notifications = useResource(user ? '/account/notifications' : null, user?.id);
+  const notifications = useResource(user ? '/account/notifications' : null, sessionVersion);
   const reloadNotifications = notifications.reload;
   useEffect(() => {
     if (!user?.id) return;
@@ -198,7 +198,7 @@ export default function App() {
   const workspace = { navigation, connection, error };
   return <>
     <a className="skip" href="#main">Skip to content</a>
-      <Routes key={user?.id || 'public'}>
+      <Routes key={(user?.id || 'public') + ':' + sessionVersion}>
         <Route element={<AuthLayout themeControl={themeControl} connection={connection} />}>
           <Route path="/login" element={<AccountForm />} />
           <Route path="/register" element={<AccountForm key="register" register />} />

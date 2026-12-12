@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
@@ -29,17 +29,23 @@ function ListingPhoto({ listing, className, lazy = false }) {
   return <img className={className} src={listing.imageUrl} alt={listing.name} loading={lazy ? 'lazy' : undefined} onError={() => setFailed(true)} />;
 }
 
-export function ListingCard({ listing, now, onSavedChange }) {
+export function ListingCard({ listing, now, onSavedChange, nearby }) {
   const url = '/listings/' + listing.id;
+  const point = publicPoint(listing);
+  const km = nearby && point ? L.latLng(nearby.lat, nearby.lng).distanceTo(point) / 1000 : null;
   return <article className="card product-card">
     <div className="product-body">
       <h3><Link className="product-link" to={url}>{listing.name}</Link></h3>
       <p className="listing-kind">{listing.category}{listing.diet && listing.diet !== 'unspecified' && ' / ' + listing.diet}</p>
       <p className="product-price">{listing.type === 'sale' ? money(listing.price) : 'Free donation'}</p>
       <div className="product-facts">
-        <span><Icon name="location" size={16} />{listing.area}</span>
+        <span><Icon name="location" size={16} />{listing.area} (approx.)</span>
         <span><Icon name="box" size={16} />{foodQuantity(listing.quantity, listing.unit)}</span>
       </div>
+      {km !== null && <small className="muted">About {Math.max(1, Math.round(km))} km away</small>}
+      {listing.ownerName && <p className="listing-kind">{listing.type === 'sale' ? 'Sold by' : 'Donated by'} {listing.ownerName}
+        {listing.donorKind && <> · {listing.donorKind}</>}</p>}
+      <small className="record-reference">Listing {listing.id}</small>
       <Expiry date={listing.expiresAt} now={now} />
     </div>
     <ListingPhoto key={listing.imageUrl} listing={listing} className="product-photo" lazy />
@@ -65,38 +71,32 @@ function publicPoint(listing) {
   return Number.isFinite(lng) && Number.isFinite(lat) && Math.abs(lng) <= 180 && Math.abs(lat) <= 90 ? [lat, lng] : null;
 }
 
-function popupFor(item, navigate) {
+function areaPopup(items, navigate) {
   const popup = document.createElement('div');
   popup.className = 'map-popup';
-  if (item.imageUrl && !item.mediaHidden) {
-    const image = document.createElement('img');
-    image.src = item.imageUrl;
-    image.alt = item.name;
-    popup.append(image);
-  }
   const title = document.createElement('strong');
-  title.textContent = item.name;
-  const facts = document.createElement('p');
-  facts.textContent = [item.type === 'sale' ? money(item.price) : 'Free donation',
-    foodQuantity(item.quantity, item.unit), expiryLabel(item.expiresAt, Date.now())].filter(Boolean).join(' · ');
-  const link = document.createElement('a');
-  link.href = '/listings/' + encodeURIComponent(item.id);
-  link.textContent = 'View listing';
-  link.addEventListener('click', event => {
-    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-    event.preventDefault();
-    navigate(link.getAttribute('href'));
-  });
-  popup.append(title, facts, link);
+  title.textContent = 'Approximate pickup area';
+  popup.append(title);
+  for (const item of items) {
+    const link = document.createElement('a');
+    link.href = '/listings/' + encodeURIComponent(item.id);
+    link.textContent = item.name;
+    link.addEventListener('click', event => {
+      if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      event.preventDefault();
+      navigate(link.getAttribute('href'));
+    });
+    popup.append(link);
+  }
   return popup;
 }
 
-function ListingMap({ listings, selected, onSelect, single = false, saved = false }) {
+function ListingMap({ listings, selected, single = false, saved = false }) {
   const navigate = useNavigate();
   const element = useRef(null);
   const [tilesFailed, setTilesFailed] = useState(false);
   const map = useRef(null);
-  const markers = useRef(new Map());
+  const areas = useRef(new Map());
   const bounds = useRef(null);
   const hasPoints = listings.some(publicPoint);
   const showMap = !single || hasPoints;
@@ -108,7 +108,7 @@ function ListingMap({ listings, selected, onSelect, single = false, saved = fals
 
   useEffect(() => {
     if (!showMap) return;
-    const instance = L.map(element.current, { scrollWheelZoom: false, zoomAnimation: false }).setView([30.7, 76.7], 10);
+    const instance = L.map(element.current, { scrollWheelZoom: false, zoomAnimation: false, maxZoom: 14 }).setView([30.7, 76.7], 10);
     const tiles = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
       attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>', maxZoom: 18,
     });
@@ -126,69 +126,88 @@ function ListingMap({ listings, selected, onSelect, single = false, saved = fals
   useEffect(() => {
     if (!map.current) return;
     const layer = L.layerGroup().addTo(map.current);
-    markers.current.clear();
+    areas.current.clear();
     bounds.current = L.latLngBounds([]);
     const groups = new Map();
     for (const item of listings) {
       const point = publicPoint(item);
       if (!point) continue;
       const key = String(point);
-      if (!groups.has(key)) groups.set(key, []);
-      groups.get(key).push({ item, point });
+      if (!groups.has(key)) groups.set(key, { point, items: [] });
+      groups.get(key).items.push(item);
     }
-    for (const group of groups.values()) {
-      group.forEach(({ item, point }, index) => {
-        const color = item.type === 'sale' ? '#235f95' : '#24734b';
-        const marker = L.marker(point, {
-          title: item.name,
-          icon: L.divIcon({ className: 'food-map-icon', iconSize: [24, 24], iconAnchor: [12, 12],
-            html: '<span style="--pin-color:' + color + '"></span>' }),
-        }).addTo(layer);
-        if (group.length > 1) {
-          const angle = 2 * Math.PI * index / group.length;
-          const radius = Math.max(17, group.length * 4);
-          marker.getElement().firstChild.style.transform = 'translate(' + Math.round(Math.cos(angle) * radius)
-            + 'px,' + Math.round(Math.sin(angle) * radius) + 'px)';
-        }
-        if (single || !item.id) {
-          L.circle(point, { radius: 350, color, fillOpacity: 0.12, interactive: false }).addTo(layer);
-          const label = document.createElement('span');
-          label.textContent = item.area || 'Approximate pickup area';
-          marker.bindTooltip(label);
-        } else {
-          marker.bindPopup(popupFor(item, navigate), { maxWidth: 220, offset: [0, -13] });
-          marker.on('click', () => onSelect(item.id, true));
-        }
-        markers.current.set(item.id, marker);
-        bounds.current.extend(point);
-      });
+    for (const { point, items } of groups.values()) {
+      // A 0.02-degree rounding cell fits inside this area, even at the equator.
+      const area = L.circle(point, { radius: 1600, color: '#24734b', fillOpacity: 0.16, weight: 2 }).addTo(layer);
+      if (single) area.bindTooltip('Approximate pickup area');
+      else {
+        area.bindPopup(areaPopup(items, navigate), { maxWidth: 220, maxHeight: 240 });
+        for (const item of items) areas.current.set(item.id, area);
+      }
+      bounds.current.extend(area.getBounds());
     }
     fit();
-    return () => { layer.remove(); markers.current.clear(); };
-  }, [listings, single, onSelect, showMap, navigate]);
+    return () => { layer.remove(); areas.current.clear(); };
+  }, [listings, single, showMap, navigate]);
 
   useEffect(() => {
-    for (const [id, marker] of markers.current) marker.getElement()?.classList.toggle('selected', id === selected);
     if (selected == null) {
       map.current?.closePopup();
       return;
     }
-    const marker = markers.current.get(selected);
-    if (marker && !marker.isPopupOpen()) {
-      map.current.panInside(marker.getLatLng(), { padding: [24, 24], animate: false });
-      marker.openPopup();
+    const area = areas.current.get(selected);
+    if (area && !area.isPopupOpen()) {
+      map.current.panInside(area.getLatLng(), { padding: [24, 24], animate: false });
+      area.openPopup();
     }
   }, [selected, listings]);
 
   if (!showMap) return <p className="map-empty muted">Approximate map location is unavailable for this listing.</p>;
   return <div className="map-frame">
     {!single && <div className="map-controls">
-      <span className="map-legend"><i /> Donation <i /> Sale</span>
-      <button type="button" className="secondary" disabled={!hasPoints} onClick={fit}>{saved ? 'Fit All Markers' : 'Fit to Results'}</button>
+      <span className="map-legend">Approximate pickup areas</span>
+      <button type="button" className="secondary" disabled={!hasPoints} onClick={fit}>{saved ? 'Fit to Saved Areas' : 'Fit to Results'}</button>
     </div>}
     <div className="map" ref={element} role="region" aria-label="Map of approximate pickup locations" />
-    {tilesFailed && <p className="map-tile-notice muted" role="status">Map background unavailable.{hasPoints && ' Pickup markers are still available.'}</p>}
+    {tilesFailed && <p className="map-tile-notice muted" role="status">Map background unavailable.{hasPoints && ' Approximate areas are still available.'}</p>}
   </div>;
+}
+
+export function PrivatePickupMap({ point, center, onSelect }) {
+  const element = useRef(null);
+  const map = useRef(null);
+  const initialCenter = useRef(center || (point && [point.lat, point.lng]) || [30.7, 76.7]);
+  const lat = point?.lat;
+  const lng = point?.lng;
+  useEffect(() => {
+    const instance = L.map(element.current, { scrollWheelZoom: false }).setView(initialCenter.current, 15);
+    // Fetch coarse background tiles only. The exact pin is drawn locally.
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>',
+      maxNativeZoom: 12, maxZoom: 19, referrerPolicy: 'origin',
+    }).addTo(instance);
+    if (onSelect) instance.on('click', ({ latlng }) => {
+      const { lat, lng } = latlng.wrap();
+      onSelect({ lat, lng });
+    });
+    map.current = instance;
+    return () => { instance.remove(); map.current = null; };
+  }, [onSelect]);
+  useEffect(() => {
+    if (lat == null || lng == null) return;
+    const instance = map.current;
+    const marker = L.circleMarker([lat, lng], { radius: 8, color: '#24734b', fillOpacity: 0.9 }).addTo(instance);
+    instance.panTo([lat, lng], { animate: false });
+    return () => marker.remove();
+  }, [lat, lng, onSelect]);
+  return <div className="map private-pickup-map" ref={element} role="region"
+    tabIndex={onSelect ? 0 : undefined} onKeyDown={onSelect ? event => {
+      if (event.key !== 'Enter') return;
+      event.preventDefault();
+      const { lat, lng } = map.current.getCenter().wrap();
+      onSelect({ lat, lng });
+    } : undefined}
+    aria-label={onSelect ? 'Select the private pickup point' : 'Private map of exact pickup location'} />;
 }
 
 export function ListingViews({ view, onChange }) {
@@ -203,14 +222,9 @@ export function ListingViews({ view, onChange }) {
   </div>;
 }
 
-export function ResultsMap({ listings, now, onSavedChange, saved = false }) {
+export function ResultsMap({ listings, now, onSavedChange, saved = false, nearby }) {
   const [selected, setSelected] = useState(null);
   const [mobileResults, setMobileResults] = useState(false);
-  const select = useCallback((id, fromMarker) => {
-    setSelected(id);
-    if (fromMarker && window.matchMedia('(min-width: 821px)').matches)
-      document.getElementById('map-result-' + id)?.scrollIntoView({ block: 'nearest', behavior: 'instant' });
-  }, []);
   const selectedId = listings.some(item => item.id === selected) ? selected : null;
   return <section className={'map-workspace' + (mobileResults ? ' showing-results' : '')} aria-label={saved ? 'Saved food map' : 'Marketplace map'}>
     <button type="button" className="secondary map-mobile-toggle" onClick={() => setMobileResults(value => !value)}>
@@ -218,14 +232,14 @@ export function ResultsMap({ listings, now, onSavedChange, saved = false }) {
     </button>
     <div className="map-result-list">
       {listings.map(item => <div key={item.id} id={'map-result-' + item.id} className={selectedId === item.id ? 'map-result selected' : 'map-result'}>
-        <ListingCard listing={item} now={now} onSavedChange={onSavedChange} />
+        <ListingCard listing={item} now={now} onSavedChange={onSavedChange} nearby={nearby} />
         {publicPoint(item) && <button type="button" className="secondary map-select" aria-pressed={selectedId === item.id} onClick={() => {
-          select(item.id, false);
+          setSelected(item.id);
           setMobileResults(false);
         }}>Show on map</button>}
       </div>)}
     </div>
-    <ListingMap listings={listings} selected={selectedId} onSelect={select} saved={saved} />
+    <ListingMap listings={listings} selected={selectedId} saved={saved} />
   </section>;
 }
 
@@ -468,9 +482,10 @@ export function Browse({ nearby, setNearby }) {
     </div>}
     {error && <p className="notice error" role="alert">{error} <button className="secondary" onClick={reload}>Retry</button></p>}
     {active?.length === 0 && <p>No available listings match this search. Try a different area or <button type="button" className="secondary" onClick={() => { setParams({}); setGeoError(''); }}>clear the search</button>.</p>}
-    {view === 'map' && <ResultsMap listings={active || emptyListings} now={now} />}
+    {view === 'map' && <ResultsMap listings={active || emptyListings} now={now} nearby={usingNearby ? nearby : null} />}
     {view !== 'map' && active?.length > 0 &&
-      <div className={view === 'list' ? 'listing-rows' : 'cards'}>{active.map(listing => <ListingCard key={listing.id} listing={listing} now={now} />)}</div>}
+      <div className={view === 'list' ? 'listing-rows' : 'cards'}>{active.map(listing =>
+        <ListingCard key={listing.id} listing={listing} now={now} nearby={usingNearby ? nearby : null} />)}</div>}
     {data && (page > 1 || data.hasNext) && <div className="actions">
       <button className="secondary" disabled={page === 1} onClick={() => setParams({ ...Object.fromEntries(params), page: page - 1 })}>Previous</button>
       <span>Page {page}</span>
@@ -662,7 +677,7 @@ function ReportListing({ id }) {
   </>;
 }
 
-function Camera({ preview, setPhoto, existing }) {
+function Camera({ preview, setPhoto, existing, locating }) {
   const [open, setOpen] = useState(false);
   const [ready, setReady] = useState(false);
   const [facing, setFacing] = useState('environment');
@@ -730,7 +745,7 @@ function Camera({ preview, setPhoto, existing }) {
     </> : <>
       {preview || existing ? <img src={preview || existing} alt={preview ? 'Captured food preview' : 'Current listing photo'} /> :
         <p className="muted">Use your camera to show the actual food and its condition.</p>}
-      <button type="button" className="secondary with-icon" onClick={() => { setError(''); setReady(false); setOpen(true); }}>
+      <button type="button" className="secondary with-icon" disabled={locating} onClick={() => { setError(''); setReady(false); setOpen(true); }}>
         <Icon name="camera" />{preview ? 'Retake Photo' : existing ? 'Replace photo with camera' : 'Open Camera'}
       </button>
     </>}
@@ -739,14 +754,15 @@ function Camera({ preview, setPhoto, existing }) {
 
 const listingSteps = ['Food details', 'Photo & availability', 'Pickup', 'Review & publish'];
 
-function ListingEditor({ listing, eventId, initialType = 'donation' }) {
+function ListingEditor({ listing, initialPickup, eventId, initialType = 'donation' }) {
   const [step, setStep] = useState(0);
   const [type, setType] = useState(listing?.type || initialType);
   const [category, setCategory] = useState(listing?.category || categories[0]);
   const [area, setArea] = useState(listing?.area || (demoMode ? 'Chandigarh' : ''));
   const [photo, setPhoto] = useState(null);
   const [photoUrl, setPhotoUrl] = useState('');
-  const [coordinates, setCoordinates] = useState(null);
+  const [capturePoint, setCapturePoint] = useState(null);
+  const [pickupPoint, setPickupPoint] = useState(initialPickup || null);
   const [review, setReview] = useState(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -754,8 +770,8 @@ function ListingEditor({ listing, eventId, initialType = 'donation' }) {
   const heading = useRef(null);
   const navigate = useNavigate();
   const title = listing ? 'Edit listing' : eventId ? 'Donate event leftovers' : type === 'sale' ? 'Sell Food' : 'Donate Food';
-  const point = demoMode ? demoAreaLocations[area] : coordinates
-    ? [Math.round(coordinates.lng * 50) / 50, Math.round(coordinates.lat * 50) / 50] : listing?.location?.coordinates;
+  const point = demoMode ? demoAreaLocations[area] : pickupPoint
+    ? [Math.round(pickupPoint.lng * 50) / 50, Math.round(pickupPoint.lat * 50) / 50] : listing?.location?.coordinates;
   const mapItem = useMemo(() => [{ area, location: { coordinates: point } }], [area, point?.[0], point?.[1]]);
 
   useEffect(() => {
@@ -767,7 +783,8 @@ function ListingEditor({ listing, eventId, initialType = 'donation' }) {
 
   function replaceCapture(capture) {
     setPhoto(capture);
-    setCoordinates(null);
+    setCapturePoint(null);
+    if (!demoMode) locateCapture();
   }
 
   function move(next) {
@@ -799,17 +816,22 @@ function ListingEditor({ listing, eventId, initialType = 'donation' }) {
       setError('Preparation time cannot be in the future.');
       return false;
     }
-    if (step === 2 && !demoMode && photo && !coordinates) {
-      setError('Use your current location to add the approximate pickup marker.');
+    if ((step === 1 || step === 3) && !demoMode && photo && !capturePoint) {
+      setError('Record your capture location before continuing.');
+      return false;
+    }
+    if ((step === 2 || step === 3) && !demoMode && !listing && !pickupPoint) {
+      setError('Choose the private pickup point on the map.');
       return false;
     }
     return true;
   }
 
-  async function locate() {
+  async function locateCapture() {
+    if (locating) return;
     setError('');
     setLocating(true);
-    try { setCoordinates(await position()); }
+    try { setCapturePoint(await position()); }
     catch (failure) { setError(failure.message); }
     finally { setLocating(false); }
   }
@@ -837,10 +859,14 @@ function ListingEditor({ listing, eventId, initialType = 'donation' }) {
       if (form.get('preparedAt')) form.set('preparedAt', new Date(form.get('preparedAt')).toISOString());
       if (photo) {
         if (!demoMode) {
-          form.set('lat', coordinates.lat);
-          form.set('lng', coordinates.lng);
+          form.set('lat', capturePoint.lat);
+          form.set('lng', capturePoint.lng);
         }
         form.set('photo', photo, 'capture.jpg');
+      }
+      if (!demoMode && pickupPoint) {
+        form.set('pickupLat', pickupPoint.lat);
+        form.set('pickupLng', pickupPoint.lng);
       }
       await api('/listings' + (listing ? '/' + listing.id : ''), { method: listing ? 'PATCH' : 'POST', body: form });
       navigate('/listings/manage', { state: { message: listing ? 'Listing updated.' : 'Listing published.' } });
@@ -868,6 +894,7 @@ function ListingEditor({ listing, eventId, initialType = 'donation' }) {
           <label>Category<select name="category" value={category} onChange={event => setCategory(event.target.value)}>{categories.map(value => <option key={value}>{value}</option>)}</select></label>
         </div>
         <label>Description<textarea name="description" rows="3" maxLength="1000" placeholder="Describe the food and its condition" defaultValue={listing?.description} required /></label>
+        <p className="muted">Descriptions, pickup areas and photographs are public. Keep addresses and personal information out of them.</p>
         <div className="fields two">
           <label>Listing type<select name="type" value={type} onChange={event => setType(event.target.value)}>
             <option value="donation">Donation</option>{!eventId && !listing?.eventId && <option value="sale">Sale</option>}</select></label>
@@ -891,7 +918,12 @@ function ListingEditor({ listing, eventId, initialType = 'donation' }) {
         </details>
       </div>
       <div className="fields editor-step" data-step="1" hidden={step !== 1}>
-        {step === 1 && <Camera preview={photoUrl} setPhoto={replaceCapture} existing={listing?.imageUrl} />}
+        {step === 1 && <Camera preview={photoUrl} setPhoto={replaceCapture} existing={listing?.imageUrl} locating={locating} />}
+        {step === 1 && !demoMode && photo && <div role="status">
+          {locating && 'Recording where the photo was captured…'}
+          {capturePoint && 'Capture location recorded. Choose the pickup point in the next step.'}
+          {!locating && !capturePoint && <button type="button" className="secondary" onClick={locateCapture}>Retry capture location</button>}
+        </div>}
         <div className="fields two">
           <label>Expires at<input name="expiresAt" type="datetime-local" defaultValue={localDate(listing?.expiresAt)} required /></label>
           <label hidden={category !== 'Cooked food'}>Prepared at <small className="muted">Optional</small>
@@ -906,13 +938,17 @@ function ListingEditor({ listing, eventId, initialType = 'donation' }) {
           {Object.keys(demoAreaLocations).map(value => <option key={value}>{value}</option>)}
         </select></label> : <>
           <label>Public pickup area<input name="area" maxLength="100" placeholder="Neighbourhood or town" value={area} onChange={event => setArea(event.target.value)} required /></label>
-          {photo && <div><button type="button" className="secondary with-icon" onClick={locate} disabled={locating}>
-            <Icon name="location" size={16} />{locating ? 'Finding location…' : coordinates ? 'Update current location' : 'Use current location'}
-          </button></div>}
+          {step === 2 && <div className="fields">
+            <p className="muted">Tap the exact pickup point, or focus the map, pan with the arrow keys and press Enter to select its centre. Other users see only the approximate area until approval.</p>
+            {capturePoint && <button type="button" className="secondary" onClick={() => setPickupPoint(capturePoint)}>Use capture location for pickup</button>}
+            <PrivatePickupMap point={pickupPoint} center={publicPoint({ location: { coordinates: point } }) ||
+              (capturePoint && [capturePoint.lat, capturePoint.lng])} onSelect={setPickupPoint} />
+            <p role="status">{pickupPoint ? 'Private pickup point selected.' : 'No exact pickup point selected.'}</p>
+          </div>}
         </>}
         {step === 2 && <div><p className="muted">Public map preview · approximate location</p><ListingMap listings={mapItem} single /></div>}
         {demoMode ? <p className="muted">Demo pickups use a fictional address shown only in the approved request.</p> :
-          <label>Private pickup address<input name="pickupAddress" maxLength="250" defaultValue={listing?.pickupAddress}
+          <label>Confirm private pickup address<input name="pickupAddress" maxLength="250" defaultValue={listing?.pickupAddress}
             placeholder="Building, street and collection instructions" required /><small className="muted">Shared with the approved receiver only.</small></label>}
         <label>Preferred pickup window <small className="muted">Optional</small><input name="pickupWindow" maxLength="120" placeholder="E.g. 5–7 pm today" defaultValue={listing?.pickupWindow} /></label>
       </div>
@@ -947,9 +983,12 @@ export function CreateListing() {
 export function EditListing() {
   const { id } = useParams();
   const { data, error } = useResource('/listings/mine');
+  const pickup = useResource(!demoMode && data?.some(item => item.id === id) ? '/requests/pickup/' + id : null);
   if (!data) return <p role={error ? 'alert' : 'status'}>{error || 'Loading listing…'}</p>;
   const listing = data.find(item => item.id === id && item.status === 'available' && Date.parse(item.expiresAt) > Date.now());
-  return listing ? <ListingEditor key={id} listing={listing} /> : <p role="alert">This listing cannot be edited.</p>;
+  if (!listing) return <p role="alert">This listing cannot be edited.</p>;
+  if (!demoMode && !pickup.data) return <p role={pickup.error ? 'alert' : 'status'}>{pickup.error || 'Loading pickup details…'}</p>;
+  return <ListingEditor key={id} listing={listing} initialPickup={pickup.data?.pickupPoint} />;
 }
 
 export function ManageListings() {

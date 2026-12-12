@@ -11,6 +11,14 @@ export function AuthProvider({ children }) {
   const [loading, setLoading] = useState(true);
   const [connectionError, setConnectionError] = useState('');
   const [savedIds, setSavedIds] = useState([]);
+  const [sessionVersion, setSessionVersion] = useState(0);
+  const session = useRef(0);
+  function setSession(account) {
+    session.current += 1;
+    setSessionVersion(session.current);
+    setSavedIds([]);
+    setUser(account);
+  }
   useEffect(() => {
     api('/auth/me').then(setUser).catch(error => {
       if (!demoMode && error.status !== 401) setConnectionError(error.message);
@@ -19,28 +27,49 @@ export function AuthProvider({ children }) {
   useEffect(() => {
     setSavedIds([]);
     if (!user?.id) return;
+    const version = sessionVersion;
     const controller = new AbortController();
     api('/account/saved', { signal: controller.signal }).then(items => {
-      if (!controller.signal.aborted) setSavedIds(items.map(item => item.id));
+      if (!controller.signal.aborted && session.current === version) setSavedIds(items.map(item => item.id));
     }).catch(() => {});
     return () => controller.abort();
-  }, [user?.id]);
+  }, [user?.id, sessionVersion]);
+
+  useEffect(() => {
+    function restore(event) {
+      if (!event.persisted) return;
+      setLoading(true);
+      setSession(null);
+      const version = session.current;
+      api('/auth/me').then(account => {
+        if (session.current === version) setUser(account);
+      }).catch(() => {}).finally(() => {
+        if (session.current === version) setLoading(false);
+      });
+    }
+    window.addEventListener('pageshow', restore);
+    return () => window.removeEventListener('pageshow', restore);
+  }, []);
 
   async function signIn(mode, details) {
     const account = await api('/auth/' + mode, { method: 'POST', body: details });
     setConnectionError('');
-    setUser(account);
+    setSession(account);
   }
 
   async function signOut() {
     await api('/auth/logout', { method: 'POST' });
-    setUser(null);
+    setSession(null);
   }
   async function changeSaved(id, saved) {
     await api('/account/saved/' + id, { method: saved ? 'DELETE' : 'PUT' });
+    if (session.current !== sessionVersion) return;
     setSavedIds(ids => saved ? ids.filter(item => item !== id) : [...new Set([...ids, id])]);
   }
-  return <AuthContext.Provider value={{ user, setUser, loading, connectionError, signIn, signOut, savedIds, changeSaved }}>{children}</AuthContext.Provider>;
+  function updateProfile(account) {
+    if (session.current === sessionVersion && account.id === user?.id) setUser(account);
+  }
+  return <AuthContext.Provider value={{ user, setUser: updateProfile, loading, connectionError, signIn, signOut, savedIds, changeSaved, sessionVersion }}>{children}</AuthContext.Provider>;
 }
 
 export function useAuth() {

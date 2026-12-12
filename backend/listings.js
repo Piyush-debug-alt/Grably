@@ -66,7 +66,7 @@ function photoBuffer(file) {
       bytes.readUInt16BE(0) !== 0xffd8 || bytes.readUInt16BE(bytes.length - 2) !== 0xffd9) {
     fail(400, 'Capture a JPEG photo with the camera.');
   }
-  // Keep the JPEG data and omit application metadata such as EXIF location.
+  // Keep only the image tables, frame and a single scan. Drop all APP and comment segments.
   const parts = [bytes.subarray(0, 2)];
   let offset = 2;
   let hasFrame = false;
@@ -76,7 +76,11 @@ function photoBuffer(file) {
     const end = offset + 2 + length;
     if (length < 2 || end > bytes.length - 2) break;
     // Canvas JPEGs have a frame with dimensions before the first scan.
-    if (marker === 0xc0 || marker === 0xc1 || marker === 0xc2) {
+    if (marker >= 0xe0 && marker <= 0xef || marker === 0xfe) {
+      offset = end;
+      continue;
+    }
+    if (marker === 0xc0 || marker === 0xc1) {
       if (length < 11 || !bytes.readUInt16BE(offset + 5) || !bytes.readUInt16BE(offset + 7)) break;
       const components = bytes[offset + 9];
       if (!components || length !== 8 + 3 * components) break;
@@ -85,13 +89,37 @@ function photoBuffer(file) {
     if (marker === 0xda) {
       const components = bytes[offset + 4];
       if (!hasFrame || !components || length !== 6 + 2 * components || end >= bytes.length - 2) break;
-      parts.push(bytes.subarray(offset));
-      return Buffer.concat(parts);
+      // A camera JPEG has only stuffed bytes, restart markers and the final EOI after SOS.
+      // Reject hidden segments, multiple scans and trailing payloads.
+      for (let i = end; i < bytes.length - 1; i++) {
+        if (bytes[i] !== 0xff) continue;
+        const next = bytes[++i];
+        if (next === 0x00 || (next >= 0xd0 && next <= 0xd7)) continue;
+        if (next === 0xd9 && i === bytes.length - 1) {
+          parts.push(bytes.subarray(offset));
+          return Buffer.concat(parts);
+        }
+        break;
+      }
+      break;
     }
-    if (marker < 0xe1 || (marker > 0xef && marker !== 0xfe)) parts.push(bytes.subarray(offset, end));
+    if (![0xc0, 0xc1, 0xc4, 0xdb, 0xdd].includes(marker)) break;
+    parts.push(bytes.subarray(offset, end));
     offset = end;
   }
-  fail(400, 'The JPEG photo is invalid.');
+  fail(400, 'This JPEG cannot be used safely. Retake the photo with the in-app camera.');
+}
+
+function readPickupPoint(input) {
+  if (input.pickupLat === undefined && input.pickupLng === undefined) return;
+  return {
+    lat: number(input.pickupLat, 'pickup latitude', -90, 90),
+    lng: number(input.pickupLng, 'pickup longitude', -180, 180),
+  };
+}
+
+function approximateLocation({ lat, lng }) {
+  return { type: 'Point', coordinates: [Math.round(lng * 50) / 50, Math.round(lat * 50) / 50] };
 }
 
 async function capture(req) {
@@ -100,20 +128,20 @@ async function capture(req) {
   const lng = number(req.body.lng, 'longitude', -180, 180);
   const captureHash = createHmac('sha256', process.env.LOCATION_SECRET)
     .update(req.user.id + ':' + lat.toFixed(6) + ',' + lng.toFixed(6)).digest('hex');
-  const location = { type: 'Point', coordinates: [Math.round(lng * 50) / 50, Math.round(lat * 50) / 50] };
+  const publicCaptureArea = approximateLocation({ lat, lng });
   const capturedAt = new Date();
   if (localMedia) {
     const imageKey = randomUUID() + '.jpg';
     await fs.mkdir(mediaFolder, { recursive: true });
     await fs.writeFile(path.join(mediaFolder, imageKey), bytes, { flag: 'wx' });
-    return { captureHash, location, capturedAt, imageKey, imageUrl: '/media/' + imageKey };
+    return { photo: { captureHash, capturedAt, imageKey, imageUrl: '/media/' + imageKey }, publicCaptureArea };
   }
   if (!process.env.CLOUDINARY_URL) fail(503, 'Photo storage is unavailable.');
   const result = await new Promise((resolve, reject) => {
     cloudinary.uploader.upload_stream({ folder: 'grably', resource_type: 'image', format: 'jpg' },
       (error, image) => error ? reject(error) : resolve(image)).end(bytes);
   }).catch(() => fail(502, 'Photo upload failed. Try again.'));
-  return { captureHash, location, capturedAt, imageKey: result.public_id, imageUrl: result.secure_url };
+  return { photo: { captureHash, capturedAt, imageKey: result.public_id, imageUrl: result.secure_url }, publicCaptureArea };
 }
 
 async function removeMedia(key) {
@@ -234,18 +262,21 @@ router.get('/:id', async (req, res) => {
 
 router.post('/', authenticate, listingOwner, upload, async (req, res) => {
   const fields = listingFields(req.body || {});
+  const pickupPoint = readPickupPoint(req.body);
   let eventId;
   if (req.body.eventId) {
     eventId = mongoId(req.body.eventId);
     const event = await Event.findOne({ _id: eventId, organiserId: req.user.id, cancelled: false, endsAt: { $lte: new Date() } });
     if (!event || fields.type !== 'donation') fail(400, 'Leftover listings must be donations from one of your completed events.');
   }
-  const photo = await capture(req);
+  const { photo, publicCaptureArea } = await capture(req);
   let listing;
   try {
     requireFutureExpiry(fields.expiresAt);
     listing = await Listing.create({
       ...fields, ...photo, eventId, ownerId: req.user.id, ownerName: req.user.name,
+      // Older clients submit an address only. Their capture area remains a public fallback.
+      pickupPoint, location: pickupPoint ? approximateLocation(pickupPoint) : publicCaptureArea,
       donorKind: req.user.role === 'organiser' ? 'event organiser' : req.user.donorKind,
     });
   } catch (error) {
@@ -259,6 +290,7 @@ router.post('/', authenticate, listingOwner, upload, async (req, res) => {
 router.patch('/:id', authenticate, listingOwner, upload, async (req, res) => {
   const id = mongoId(req.params.id);
   const fields = listingFields(req.body || {});
+  const pickupPoint = readPickupPoint(req.body);
   let photo;
   let oldKey;
   let listing;
@@ -267,7 +299,7 @@ router.patch('/:id', authenticate, listingOwner, upload, async (req, res) => {
     if (!current || current.ownerId !== req.user.id) fail(404, 'Listing not found.');
     if (current.status !== 'available' || current.expiresAt <= new Date()) fail(409, 'This listing can no longer be edited.');
     if (current.eventId && fields.type !== 'donation') fail(400, 'Event leftovers must be donated.');
-    photo = await capture(req);
+    ({ photo } = await capture(req));
   }
   try {
     listing = await transaction(async connection => {
@@ -280,6 +312,10 @@ router.patch('/:id', authenticate, listingOwner, upload, async (req, res) => {
       requireFutureExpiry(fields.expiresAt);
       oldKey = item.imageKey;
       item.set({ ...fields, ...photo });
+      if (pickupPoint) {
+        item.pickupPoint = pickupPoint;
+        item.location = approximateLocation(pickupPoint);
+      }
       return item.save();
     });
   } catch (error) {

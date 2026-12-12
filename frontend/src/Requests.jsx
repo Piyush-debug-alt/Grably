@@ -4,11 +4,95 @@ import { io } from 'socket.io-client';
 import { api, demoMode, formatDate, money, foodQuantity, owners, receivers, useClock, useResource } from './api';
 import { ConfirmButton, useAuth } from './auth';
 import { CategoryIcon, Icon } from './Icons';
+import { PrivatePickupMap } from './Listings';
 
 const statusNames = {
   pending: 'Pending', approved: 'Approved', rejected: 'Rejected',
   collected: 'Collected', cancelled: 'Cancelled', expired: 'Expired',
 };
+
+function currentStatus(item, now) {
+  if (['pending', 'approved'].includes(item.status) && Date.parse(item.expiresAt) <= now) return 'expired';
+  return item.status;
+}
+
+function useRefreshOnReturn(first, second) {
+  useEffect(() => {
+    function refresh() {
+      if (document.hidden) return;
+      first();
+      second?.();
+    }
+    const timer = window.setInterval(refresh, 5000);
+    window.addEventListener('focus', refresh);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', refresh);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, [first, second]);
+}
+
+function PickupInformation({ listingId }) {
+  const [open, setOpen] = useState(false);
+  const [pickup, setPickup] = useState(null);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    if (!open) return;
+    let controller;
+    function clear() {
+      controller?.abort();
+      setPickup(null);
+    }
+    async function load() {
+      if (document.hidden) return clear();
+      controller?.abort();
+      const request = new AbortController();
+      controller = request;
+      try {
+        const result = await api('/requests/pickup/' + listingId, { signal: request.signal });
+        if (!request.signal.aborted) {
+          setPickup(result);
+          setError('');
+        }
+      } catch (failure) {
+        if (!request.signal.aborted) {
+          setPickup(null);
+          setError(failure.message);
+        }
+      }
+    }
+    load();
+    const timer = window.setInterval(load, 5000);
+    window.addEventListener('focus', load);
+    window.addEventListener('pagehide', clear);
+    window.addEventListener('pageshow', load);
+    document.addEventListener('visibilitychange', load);
+    return () => {
+      controller?.abort();
+      window.clearInterval(timer);
+      window.removeEventListener('focus', load);
+      window.removeEventListener('pagehide', clear);
+      window.removeEventListener('pageshow', load);
+      document.removeEventListener('visibilitychange', load);
+    };
+  }, [open, listingId]);
+  return <section className="pickup-information" aria-label="Private pickup information">
+    <button type="button" className="secondary with-icon" aria-expanded={open} onClick={() => {
+      setPickup(null);
+      setError('');
+      setOpen(!open);
+    }}><Icon name="location" size={16} />{open ? 'Hide pickup details' : 'View pickup details'}</button>
+    {open && error && <p role="alert">{error}</p>}
+    {open && !error && !pickup && <p role="status">Checking pickup access…</p>}
+    {open && pickup && <>
+      <p><strong>Pickup address:</strong> {pickup.pickupAddress}</p>
+      {pickup.pickupPoint ? <PrivatePickupMap point={pickup.pickupPoint} /> :
+        <p className="muted">No exact map point was provided. Use the address for pickup.</p>}
+    </>}
+  </section>;
+}
 
 export function PickupRequests({ history = false }) {
   const { user } = useAuth();
@@ -31,46 +115,32 @@ export function Requests({ incoming = false, fixedStatus = '' }) {
   const { data, error, reload } = useResource('/requests/' + (incoming ? 'incoming' : 'mine'));
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState('');
-  const [pickup, setPickup] = useState(null);
   const [message, setMessage] = useState('');
   const [params, setParams] = useSearchParams();
   const { hash } = useLocation();
   const now = useClock();
   const selected = fixedStatus || params.get('status') || '';
-  const rows = data?.map(item => {
-    if (['pending', 'approved'].includes(item.status) && Date.parse(item.expiresAt) <= now) {
-      return { ...item, status: 'expired' };
-    }
-    return item;
-  });
+  const rows = data?.map(item => ({ ...item, status: currentStatus(item, now) }));
   const requests = rows?.filter(item => !selected || item.status === selected);
+  const loaded = !!data;
+  useRefreshOnReturn(reload);
   useEffect(() => {
-    if (hash.startsWith('#request-') && data) {
+    if (hash.startsWith('#request-') && loaded) {
       const card = document.getElementById(hash.slice(1));
       card?.focus({ preventScroll: true });
       card?.scrollIntoView();
     }
-  }, [hash, data]);
+  }, [hash, loaded]);
 
   async function act(item, action) {
     if (busy) return;
-    if (action === 'pickup' && pickup?.id === item.id) {
-      setPickup(null);
-      return;
-    }
     setBusy(true);
     setFailure('');
     setMessage('');
-    setPickup(null);
     try {
-      if (action === 'pickup') {
-        const result = await api('/requests/pickup/' + item.listingId);
-        setPickup({ id: item.id, address: result.pickupAddress });
-      } else {
-        await api('/requests/' + item.id + '/' + action, { method: 'POST' });
-        setMessage({ approve: 'Request approved.', reject: 'Request declined.', collect: 'Collection confirmed.' }[action]);
-        reload();
-      }
+      await api('/requests/' + item.id + '/' + action, { method: 'POST' });
+      setMessage({ approve: 'Request approved.', reject: 'Request declined.', collect: 'Collection confirmed.' }[action]);
+      reload();
     } catch (error) {
       setFailure(error.message);
       reload();
@@ -80,7 +150,6 @@ export function Requests({ incoming = false, fixedStatus = '' }) {
   }
 
   function select(status) {
-    setPickup(null);
     setParams(status ? { status } : {});
   }
 
@@ -103,8 +172,7 @@ export function Requests({ incoming = false, fixedStatus = '' }) {
           : <>No requests yet. <Link to="/browse">Browse available food</Link></>}
     </p>}
     {requests?.length > 0 && <section className="request-group" aria-label={selected ? statusNames[selected] + ' requests' : 'All request records'}>
-      {requests.map(item => <RequestCard key={item.id} item={item} incoming={incoming} busy={busy}
-        address={pickup?.id === item.id ? pickup.address : ''} act={act} />)}
+      {requests.map(item => <RequestCard key={item.id} item={item} incoming={incoming} busy={busy} act={act} />)}
     </section>}
   </>;
 }
@@ -117,7 +185,7 @@ const statusDetails = {
   expired: 'This food listing has expired.',
 };
 
-function RequestCard({ item, incoming, busy, address, act }) {
+function RequestCard({ item, incoming, busy, act }) {
   const listing = item.listing;
   const quantity = item.quantity ?? item.listingQuantity;
   const unit = item.unit || item.listingUnit;
@@ -148,7 +216,6 @@ function RequestCard({ item, incoming, busy, address, act }) {
         </p>
       </div>
     </div>
-    {item.status === 'approved' && address && <p className="notice" role="status">Pickup address: {address}</p>}
     <div className="actions request-actions">
       {listing?.status === 'available' && item.status !== 'expired' && <Link className="button secondary" to={'/listings/' + item.listingId}>View listing</Link>}
       <Link className="button secondary with-icon" to={'/chat/' + item.id}><Icon name="chat" size={16} /> Open chat</Link>
@@ -156,11 +223,10 @@ function RequestCard({ item, incoming, busy, address, act }) {
         <ConfirmButton destructive disabled={busy} prompt="Reject this request?" onConfirm={() => act(item, 'reject')}>Reject</ConfirmButton>
         <button disabled={busy} onClick={() => act(item, 'approve')}>Approve</button>
       </>}
-      {item.status === 'approved' && <>
-        <ConfirmButton className="secondary" disabled={busy} prompt="Confirm that the food has been collected?" onConfirm={() => act(item, 'collect')}>Mark collected</ConfirmButton>
-        <button className="with-icon" disabled={busy} onClick={() => act(item, 'pickup')}><Icon name="location" size={16} />{address ? 'Hide pickup address' : 'View pickup details'}</button>
-      </>}
+      {item.status === 'approved' && <ConfirmButton className="secondary" disabled={busy}
+        prompt="Confirm that the food has been collected?" onConfirm={() => act(item, 'collect')}>Mark collected</ConfirmButton>}
     </div>
+    {item.status === 'approved' && <PickupInformation listingId={item.listingId} />}
   </article>;
 }
 
@@ -174,11 +240,15 @@ function chatTime(value) {
   return date.toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' });
 }
 
-function Conversations({ selected }) {
+function useConversationRequests() {
   const { user } = useAuth();
-  const [search, setSearch] = useState('');
   const sent = useResource(receivers.includes(user.role) ? '/requests/mine' : null);
   const received = useResource(owners.includes(user.role) ? '/requests/incoming' : null);
+  return { sent, received };
+}
+
+function Conversations({ selected, sent, received }) {
+  const [search, setSearch] = useState('');
   const recent = useResource('/requests/messages/recent');
   const latest = new Map();
   for (const message of recent.data || []) {
@@ -213,7 +283,8 @@ function Conversations({ selected }) {
 }
 
 export function Messages() {
-  return <div className="chat-layout"><Conversations /><section className="chat-empty">
+  const requests = useConversationRequests();
+  return <div className="chat-layout"><Conversations {...requests} /><section className="chat-empty">
     <Icon name="chat" size={28} /><h1>Select a conversation</h1>
     <p className="muted">Open a request conversation to arrange pickup.</p>
   </section></div>;
@@ -231,6 +302,12 @@ export function Chat() {
   const [ready, setReady] = useState(false);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState('');
+  const requests = useConversationRequests();
+  const now = useClock();
+  useRefreshOnReturn(requests.sent.reload, requests.received.reload);
+  const item = requests.sent.data?.find(row => String(row.id) === id) ||
+    requests.received.data?.find(row => String(row.id) === id);
+  const status = item ? currentStatus(item, now) : '';
   const local = useResource(demoMode ? '/chat/' + id : null);
   const current = demoMode ? local.data : conversation;
   const history = demoMode ? local.data?.messages || [] : messages;
@@ -264,7 +341,11 @@ export function Chat() {
     connection.on('disconnect', reason => {
       setReady(false);
       setSending(false);
-      if (reason === 'io server disconnect') setError('Chat session ended. Sign in again to continue.');
+      if (reason === 'io server disconnect') {
+        setConversation(null);
+        setMessages([]);
+        setError('Chat session ended. Sign in again to continue.');
+      }
     });
     connection.on('connect_error', error => setError(error.message || 'Could not connect to chat.'));
     connection.connect();
@@ -309,14 +390,22 @@ export function Chat() {
   }
 
   const partner = current?.partner || 'Participant';
-  return <div className="chat-layout open-conversation"><Conversations selected={id} /><section className="chat-panel">
+  return <div className="chat-layout open-conversation"><Conversations selected={id} {...requests} /><section className="chat-panel">
     <header className="chat-header">
       <Link to="/messages" className="button secondary chat-back" aria-label="Back to conversations"><Icon name="arrowLeft" /></Link>
       <span className="avatar" aria-hidden="true">{initials(partner)}</span>
       <div><h1>{current?.partner || 'Request chat'}</h1>
         {current && <p>{current.name} <Link to={(current.incoming ? '/incoming' : '/requests') + '#request-' + id}>Request #{id}</Link></p>}
+        {current && item && <p className="muted">
+          {item.listing?.type === 'sale' ? 'Sale' : item.listing?.type === 'donation' ? 'Donation' : 'Food listing'}
+          {' · '}{statusNames[status]}{' · '}Listing {item.listingId}
+          {item.expiresAt && <> · Expires {formatDate(item.expiresAt)}</>}
+        </p>}
       </div>
     </header>
+    {canSend && item && (status === 'approved' ? <PickupInformation listingId={item.listingId} /> :
+      <p className="chat-pickup-state muted">{status === 'pending' ? 'Pickup details are locked until the listing owner approves the request.' :
+        'Private pickup details are unavailable for this request.'}</p>)}
     <div className="chat-log" ref={log} role="log" aria-label="Chat messages" onScroll={event => {
       const el = event.currentTarget;
       follow.current = el.scrollHeight - el.clientHeight - el.scrollTop < 48;

@@ -193,8 +193,9 @@ router.post('/:id/collect', async (req, res) => {
 });
 
 router.get('/pickup/:listingId', async (req, res) => {
+  res.set('Cache-Control', 'private, no-store');
   const id = mongoId(req.params.listingId);
-  const listing = await Listing.findById(id).select('+pickupAddress');
+  const listing = await Listing.findById(id).select('+pickupAddress +pickupPoint');
   if (!listing) fail(404, 'Listing not found.');
   if (listing.ownerId !== req.user.id) {
     // Exact pickup details require a current approval for this receiver.
@@ -202,7 +203,12 @@ router.get('/pickup/:listingId', async (req, res) => {
       WHERE o.listing_id=? AND o.status='approved' AND r.status='approved' AND r.receiver_id=?`, [id, req.user.id]);
     if (!order || listing.status === 'withdrawn' || listing.expiresAt <= new Date()) fail(403, 'Pickup details require an active approval.');
   }
-  res.json({ pickupAddress: listing.pickupAddress });
+  const pickup = { pickupAddress: listing.pickupAddress };
+  const point = listing.pickupPoint;
+  if (point && Number.isFinite(point.lat) && Number.isFinite(point.lng) && Math.abs(point.lat) <= 90 && Math.abs(point.lng) <= 180) {
+    pickup.pickupPoint = { lat: point.lat, lng: point.lng };
+  }
+  res.json(pickup);
 });
 
 async function requestParticipant(id, userId) {

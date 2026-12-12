@@ -877,11 +877,6 @@ html:has(.filter-drawer[open]) { overflow: hidden; }
 .map-controls { justify-content: space-between; margin-bottom: 8px; }
 .map-controls button, .map-select { min-height: 36px; font-size: .8125rem; }
 .map-legend { color: var(--muted); font-size: .8125rem; }
-.map-legend i { display: block; width: 10px; height: 10px; border-radius: 50%; background: #24734b; }
-.map-legend i:last-of-type { margin-left: 6px; background: #235f95; }
-.food-map-icon span { display: block; width: 24px; height: 24px; border: 2px solid white; border-radius: 50%;
-  background: var(--pin-color); box-shadow: 0 1px 4px #0005; }
-.food-map-icon:focus-visible span, .food-map-icon.selected span { outline: 2px solid var(--accent); }
 .map-workspace { display: grid; grid-template-columns: minmax(230px, .85fr) minmax(0, 1.65fr); gap: 16px; align-items: start; }
 .map-tile-notice { margin: 5px 0 0; font-size: .8125rem; }
 .map-workspace > .map-result-list { margin-top: 44px; }
@@ -896,8 +891,6 @@ html:has(.filter-drawer[open]) { overflow: hidden; }
 .map-mobile-toggle { display: none; }
 .map-empty { display: grid; align-content: center; min-height: 112px; margin: 0; padding: 16px; background: var(--soft); border-radius: var(--control-radius); }
 .map-popup { display: grid; gap: 5px; width: 174px; overflow-wrap: anywhere; }
-.map-popup img { width: 100%; height: 93px; object-fit: cover; border-radius: 6px; }
-.leaflet-popup-content .map-popup p { margin: 0; }
 .leaflet-popup-content .map-popup a { color: var(--accent); font-weight: 650; text-decoration: underline; }
 .listing-location .map { height: 260px; margin: 8px 0; }
 .large-map .map { height: min(65dvh, 660px); }
@@ -959,7 +952,11 @@ html:has(.filter-drawer[open]) { overflow: hidden; }
 .conversation-scroll time { max-width: 12ch; text-align: end; line-height: 1.25; }
 .chat-header { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .chat-header h1 { font-size: 1.125rem; margin: 0; }
-.chat-header p { margin: 0; font-size: .8125rem; color: var(--muted); }
+.chat-header p { margin: 0; font-size: .8125rem; color: var(--muted); overflow-wrap: anywhere; }
+.pickup-information { display: grid; justify-items: start; gap: 8px; padding-block: 8px; }
+.pickup-information p { margin: 0; overflow-wrap: anywhere; }
+.chat-panel > :is(.pickup-information, .chat-pickup-state) { padding: 8px 16px; margin: 0; }
+.private-pickup-map { width: 100%; height: clamp(110px, 25dvh, 220px); }
 .chat-header p a { margin-inline-start: 8px; }
 .chat-header > div { min-width: 0; }
 .chat-back { display: none; }

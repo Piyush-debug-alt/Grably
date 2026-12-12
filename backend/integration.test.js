@@ -176,32 +176,61 @@ test('Grably with MySQL and MongoDB', { timeout: 90000 }, async t => {
       await call('/listings', 413, { method: 'POST', cookie: donor.cookie, body: photoForm(formFields(), Buffer.alloc(2097153)) });
       const missingFrame = Buffer.from('ffd8ffda0008010100003f003fffd9', 'hex');
       await call('/listings', 400, { method: 'POST', cookie: donor.cookie, body: photoForm(formFields(), missingFrame) });
+      // EXIF/TIFF with a GPS IFD (latitude ref N and latitude 30°43′30″).
+      const gpsExif = Buffer.from(
+        '45786966000049492a0008000000010025880400010000001a00000000000000' +
+        '020001000200020000004e00000002000500030000003800000000000000' +
+        '1e000000010000002b000000010000001e00000001000000', 'hex');
+      const app1 = Buffer.alloc(4);
+      app1.writeUInt16BE(0xffe1);
+      app1.writeUInt16BE(gpsExif.length + 2, 2);
+      const metadata = Buffer.concat([app1, gpsExif]);
+      const gpsPhoto = Buffer.concat([jpeg.subarray(0, 2), metadata, jpeg.subarray(2)]);
+      const lateMetadata = Buffer.concat([jpeg.subarray(0, -2), metadata, jpeg.subarray(-2)]);
+      await call('/listings', 400, { method: 'POST', cookie: donor.cookie, body: photoForm(formFields(), lateMetadata) });
       for (const fields of [
         { lat: 91 }, { lng: -181 }, { quantity: -1 }, { quantity: '2 kg' },
+        { pickupLat: 91, pickupLng: 76.77 }, { pickupLat: ' ', pickupLng: 76.77 }, { pickupLat: 30.72 },
         { type: 'sale', price: 0 }, { type: 'sale', price: '49.999' }, { expiresAt: new Date(0).toISOString() },
       ]) {
         await call('/listings', 400, { method: 'POST', cookie: donor.cookie, body: photoForm(formFields(fields)) });
       }
       const startedAt = Date.now();
       lot = (await call('/listings', 201, { method: 'POST', cookie: donor.cookie, body: photoForm(formFields({
-        capturedAt: '2000-01-01T00:00:00Z', captureHash: 'client-value',
-      })) })).data;
+        capturedAt: '2000-01-01T00:00:00Z', captureHash: 'client-value', lat: 29, lng: 75,
+        pickupLat: 30.71731, pickupLng: 76.77481, ownerId: receiver.id, ownerName: 'Spoofed owner',
+      }), gpsPhoto) })).data;
       assert.equal(lot.pickupAddress, undefined);
+      assert.equal(lot.pickupPoint, undefined);
+      assert.equal(lot.ownerId, donor.id);
+      assert.equal(lot.ownerName, donor.name);
       assert.equal(lot.captureHash, undefined);
       assert.equal(lot.price, null);
       assert.ok(Date.parse(lot.capturedAt) >= startedAt && Date.parse(lot.capturedAt) <= Date.now());
       assert.deepEqual(lot.location.coordinates, [76.78, 30.72]);
+      const ownPickup = await call('/requests/pickup/' + lot.id, 200, { cookie: donor.cookie });
+      assert.equal(ownPickup.headers.get('cache-control'), 'private, no-store');
+      assert.deepEqual(ownPickup.data.pickupPoint, { lat: 30.71731, lng: 76.77481 });
+      assert.equal((await call('/listings/' + lot.id, 200)).data.pickupPoint, undefined);
+      assert.equal((await call('/listings/mine', 200, { cookie: donor.cookie })).data.find(item => item.id === lot.id).pickupPoint, undefined);
+      await call('/account/saved/' + lot.id, 204, { method: 'PUT', cookie: receiver.cookie });
+      assert.equal((await call('/account/saved', 200, { cookie: receiver.cookie })).data.find(item => item.id === lot.id).pickupPoint, undefined);
+      await call('/account/saved/' + lot.id, 204, { method: 'DELETE', cookie: receiver.cookie });
       const saved = await Listing.findById(lot.id).select('+captureHash').lean();
       assert.equal(saved.captureHash.length, 64);
       assert.ok(!('lat' in saved) && !('lng' in saved));
       const photo = await fetch(base + lot.imageUrl);
       assert.equal(photo.status, 200);
       assert.equal(photo.headers.get('content-type'), 'image/jpeg');
-      assert.ok((await photo.arrayBuffer()).byteLength > 100);
+      const storedPhoto = Buffer.from(await photo.arrayBuffer());
+      assert.ok(storedPhoto.length > 100);
+      assert.equal(storedPhoto.includes(gpsExif), false);
+      assert.equal(storedPhoto.includes(Buffer.from('Exif\0\0')), false);
       const query = '/listings?q=' + prefix + '&type=donation&category=Cooked%20food&lat=30.71801&lng=76.77411';
       const nearby = (await call(query + '&km=5', 200)).data.listings[0];
       assert.equal(nearby.id, lot.id);
       assert.equal(nearby.pickupAddress, undefined);
+      assert.equal(nearby.pickupPoint, undefined);
       assert.equal(nearby.captureHash, undefined);
       await call(query + '&km=51', 400);
       assert.equal((await call(query + '&sort=expiry', 200)).data.listings[0].id, lot.id);
@@ -221,6 +250,8 @@ test('Grably with MySQL and MongoDB', { timeout: 90000 }, async t => {
       assert.notEqual(replacement.imageUrl, lot.imageUrl);
       assert.ok(Date.parse(replacement.capturedAt) > Date.parse(lot.capturedAt));
       assert.notEqual((await Listing.findById(lot.id).select('+captureHash').lean()).captureHash, saved.captureHash);
+      assert.deepEqual(replacement.location, lot.location);
+      assert.deepEqual((await call('/requests/pickup/' + lot.id, 200, { cookie: donor.cookie })).data.pickupPoint, ownPickup.data.pickupPoint);
       assert.equal((await fetch(base + lot.imageUrl)).status, 404);
       assert.equal((await fetch(base + replacement.imageUrl)).status, 200);
       lot = replacement;
@@ -254,7 +285,8 @@ test('Grably with MySQL and MongoDB', { timeout: 90000 }, async t => {
       assert.ok(incoming.some(item => item.id === request.id));
       await call('/requests/pickup/' + sale.id, 403, { cookie: donor.cookie });
       await call('/requests/' + request.id + '/approve', 200, { method: 'POST', cookie: receiver.cookie });
-      await call('/requests/pickup/' + sale.id, 200, { cookie: donor.cookie });
+      assert.deepEqual((await call('/requests/pickup/' + sale.id, 200, { cookie: donor.cookie })).data,
+        { pickupAddress: 'Private fixture address' });
       assert.equal((await call('/impact', 200)).data.completedSales, 0);
       await call('/requests/' + request.id + '/collect', 200, { method: 'POST', cookie: donor.cookie });
       await call('/requests/' + request.id + '/collect', 200, { method: 'POST', cookie: donor.cookie });
@@ -316,6 +348,7 @@ test('Grably with MySQL and MongoDB', { timeout: 90000 }, async t => {
       const cached = await redis.get(key);
       assert.ok(cached);
       assert.equal(JSON.parse(cached).pickupAddress, undefined);
+      assert.equal(JSON.parse(cached).pickupPoint, undefined);
       const ttl = await redis.pTTL(key);
       assert.ok(ttl > 0 && ttl <= 60000);
       await call('/listings/' + lot.id, 200);
@@ -376,8 +409,12 @@ test('Grably with MySQL and MongoDB', { timeout: 90000 }, async t => {
       await Listing.updateOne({ _id: lot.id }, { $set: { status: 'available' } });
       await call('/listings/' + lot.id, 404);
       assert.ok(!(await call('/listings', 200)).data.listings.some(item => item.id === lot.id));
-      assert.equal((await call('/requests/pickup/' + lot.id, 200, { cookie: request.participant.cookie })).data.pickupAddress, 'Private fixture address');
+      const privatePickup = await call('/requests/pickup/' + lot.id, 200, { cookie: request.participant.cookie });
+      assert.equal(privatePickup.data.pickupAddress, 'Private fixture address');
+      assert.deepEqual(privatePickup.data.pickupPoint, { lat: 30.71731, lng: 76.77481 });
+      assert.equal(privatePickup.headers.get('cache-control'), 'private, no-store');
       await call('/requests/pickup/' + lot.id, 403, { cookie: request.other.cookie });
+      await call('/requests/pickup/' + lot.id, 403, { cookie: organiser.cookie });
       const approved = (await call('/requests/mine', 200, { cookie: request.participant.cookie })).data.find(row => row.id === request.id);
       assert.equal(approved.listing.status, 'reserved');
       assert.equal(approved.listing.imageUrl, lot.imageUrl);
@@ -385,6 +422,7 @@ test('Grably with MySQL and MongoDB', { timeout: 90000 }, async t => {
       assert.ok(approved.approvedAt);
       assert.equal(approved.pickupAddress, undefined);
       assert.equal(approved.listing.pickupAddress, undefined);
+      assert.equal(approved.listing.pickupPoint, undefined);
       const [allocations] = await mysqlConnection.execute('SELECT request_id FROM orders WHERE listing_id=?', [lot.id]);
       assert.deepEqual(allocations.map(row => row.request_id), [request.id]);
       await call('/requests/' + request.id + '/collect', 404, { method: 'POST', cookie: request.other.cookie });
@@ -462,6 +500,7 @@ test('Grably with MySQL and MongoDB', { timeout: 90000 }, async t => {
       assert.equal(history.conversation.name, lot.name);
       assert.equal(history.conversation.partner, donor.name);
       assert.equal(history.conversation.pickupAddress, undefined);
+      assert.equal(history.conversation.pickupPoint, undefined);
       const login = await call('/auth/login', 200, { method: 'POST', body: { email: donor.email, password } });
       const secondCookie = login.headers.get('set-cookie').split(';')[0];
       assert.notEqual(secondCookie, donor.cookie);
