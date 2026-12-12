@@ -98,7 +98,8 @@ function ListingMap({ listings, selected, onSelect, single = false, saved = fals
   const map = useRef(null);
   const markers = useRef(new Map());
   const bounds = useRef(null);
-  const hasPoints = listings.some(item => publicPoint(item));
+  const hasPoints = listings.some(publicPoint);
+  const showMap = !single || hasPoints;
 
   function fit() {
     if (!map.current || !bounds.current?.isValid()) return;
@@ -106,7 +107,7 @@ function ListingMap({ listings, selected, onSelect, single = false, saved = fals
   }
 
   useEffect(() => {
-    if (!hasPoints) return;
+    if (!showMap) return;
     const instance = L.map(element.current, { scrollWheelZoom: false, zoomAnimation: false }).setView([30.7, 76.7], 10);
     const tiles = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
       attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>', maxZoom: 18,
@@ -120,7 +121,7 @@ function ListingMap({ listings, selected, onSelect, single = false, saved = fals
     const resize = new ResizeObserver(() => instance.invalidateSize({ pan: false }));
     resize.observe(element.current);
     return () => { resize.disconnect(); instance.remove(); map.current = null; };
-  }, [hasPoints]);
+  }, [showMap]);
 
   useEffect(() => {
     if (!map.current) return;
@@ -164,7 +165,7 @@ function ListingMap({ listings, selected, onSelect, single = false, saved = fals
     }
     fit();
     return () => { layer.remove(); markers.current.clear(); };
-  }, [listings, single, onSelect, hasPoints, navigate]);
+  }, [listings, single, onSelect, showMap, navigate]);
 
   useEffect(() => {
     for (const [id, marker] of markers.current) marker.getElement()?.classList.toggle('selected', id === selected);
@@ -179,23 +180,26 @@ function ListingMap({ listings, selected, onSelect, single = false, saved = fals
     }
   }, [selected, listings]);
 
-  if (!hasPoints) return <p className="map-empty muted">Approximate map location is unavailable{single ? ' for this listing.' : ' for these results.'}</p>;
+  if (!showMap) return <p className="map-empty muted">Approximate map location is unavailable for this listing.</p>;
   return <div className="map-frame">
     {!single && <div className="map-controls">
       <span className="map-legend"><i /> Donation <i /> Sale</span>
-      <button type="button" className="secondary" onClick={fit}>{saved ? 'Fit All Markers' : 'Fit to Results'}</button>
+      <button type="button" className="secondary" disabled={!hasPoints} onClick={fit}>{saved ? 'Fit All Markers' : 'Fit to Results'}</button>
     </div>}
     <div className="map" ref={element} role="region" aria-label="Map of approximate pickup locations" />
-    {tilesFailed && <p className="map-tile-notice muted" role="status">Map background unavailable. Pickup markers are still available.</p>}
+    {tilesFailed && <p className="map-tile-notice muted" role="status">Map background unavailable.{hasPoints && ' Pickup markers are still available.'}</p>}
   </div>;
 }
 
 export function ListingViews({ view, onChange }) {
-  return <div className="view-toggle" aria-label="Results view">
-    {['grid', 'list', 'map'].map(value => <button key={value} type="button" className="secondary"
-      aria-label={value + ' view'} title={value + ' view'} aria-pressed={view === value} onClick={() => onChange(value)}>
-      <Icon name={value} size={18} />
-    </button>)}
+  return <div className="view-toggle" role="group" aria-label="Results view">
+    {['Grid', 'List', 'Map'].map(label => {
+      const value = label.toLowerCase();
+      return <button key={value} type="button" className="secondary with-icon"
+        aria-pressed={view === value} onClick={() => onChange(value)}>
+        <Icon name={value} size={16} /> {label}
+      </button>;
+    })}
   </div>;
 }
 
@@ -297,6 +301,8 @@ function AdvancedFilters({ params, formId, onApply, onReset }) {
   </>;
 }
 
+const emptyListings = [];
+
 export function Browse({ nearby, setNearby }) {
   const [params, setParams] = useSearchParams();
   const [geoError, setGeoError] = useState('');
@@ -328,6 +334,13 @@ export function Browse({ nearby, setNearby }) {
   const now = useClock();
   const expired = data?.listings.filter(item => Date.parse(item.expiresAt) <= now).length;
   const active = useMemo(() => data?.listings.filter(item => Date.parse(item.expiresAt) > Date.now()), [data, expired]);
+  let resultsStatus = 'Loading listings…';
+  if (needsLocation) resultsStatus = 'Location needed for nearby results';
+  else if (error) resultsStatus = 'Listings unavailable';
+  else if (active) {
+    const label = active.length === 1 ? ' listing' : ' listings';
+    resultsStatus = active.length + label + (page > 1 || data.hasNext ? ' on this page' : ' available');
+  }
   const category = params.get('category') === 'Produce' ? 'Fruits and vegetables' : params.get('category');
   const selected = [
     [category, ['category']], [types.find(([key]) => key === type)?.[1], ['type']],
@@ -434,9 +447,7 @@ export function Browse({ nearby, setNearby }) {
     </section>
     <div className="results-toolbar">
       <div>
-        <p role="status">{needsLocation ? 'Location needed for nearby results' :
-          active ? active.length + (active.length === 1 ? ' listing' : ' listings') + (page > 1 || data.hasNext ? ' on this page' : ' available') :
-            error ? 'Listings unavailable' : 'Loading listings…'}</p>
+        <p role="status">{resultsStatus}</p>
       </div>
       <div className="actions">
         <label className="sort-control">Sort <select aria-label="Sort results" value={query.get('sort') || (usingNearby ? 'distance' : 'newest')} onChange={event => update({ sort: event.target.value })}>
@@ -457,8 +468,9 @@ export function Browse({ nearby, setNearby }) {
     </div>}
     {error && <p className="notice error" role="alert">{error} <button className="secondary" onClick={reload}>Retry</button></p>}
     {active?.length === 0 && <p>No available listings match this search. Try a different area or <button type="button" className="secondary" onClick={() => { setParams({}); setGeoError(''); }}>clear the search</button>.</p>}
-    {active?.length > 0 && (view === 'map' ? <ResultsMap listings={active} now={now} /> :
-      <div className={view === 'list' ? 'listing-rows' : 'cards'}>{active.map(listing => <ListingCard key={listing.id} listing={listing} now={now} />)}</div>)}
+    {view === 'map' && <ResultsMap listings={active || emptyListings} now={now} />}
+    {view !== 'map' && active?.length > 0 &&
+      <div className={view === 'list' ? 'listing-rows' : 'cards'}>{active.map(listing => <ListingCard key={listing.id} listing={listing} now={now} />)}</div>}
     {data && (page > 1 || data.hasNext) && <div className="actions">
       <button className="secondary" disabled={page === 1} onClick={() => setParams({ ...Object.fromEntries(params), page: page - 1 })}>Previous</button>
       <span>Page {page}</span>
@@ -511,6 +523,7 @@ function ListingPage({ id }) {
   }, [publicListing, id]);
 
   async function sendRequest() {
+    if (busy) return;
     setBusy(true);
     setFailure('');
     try {
@@ -957,6 +970,7 @@ export function ManageListings() {
   }).filter(item => !selected || item.status === selected);
 
   async function withdraw(id) {
+    if (busy) return;
     setBusy(true);
     setFailure('');
     setMessage('');

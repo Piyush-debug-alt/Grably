@@ -23,6 +23,7 @@ export function Events({ mine = false, joined = false }) {
     .some(value => value?.toLowerCase().includes(query)));
 
   async function cancel(id) {
+    if (busy) return;
     setBusy(true);
     setFailure('');
     try {
@@ -85,6 +86,7 @@ export function EventDetails() {
   const now = useClock();
 
   async function join() {
+    if (busy) return;
     setBusy(true);
     setFailure('');
     try {
@@ -136,6 +138,7 @@ function EventForm({ item }) {
 
   async function save(event) {
     event.preventDefault();
+    if (busy) return;
     const input = Object.fromEntries(new FormData(event.currentTarget));
     setError('');
     setBusy(true);
@@ -238,6 +241,7 @@ export function Admin() {
   const visibleReports = reports.data?.filter(item => !reportStatus || item.status === reportStatus);
 
   async function disable(id) {
+    if (busy) return;
     setBusy(true);
     setError('');
     setMessage('');
@@ -254,6 +258,7 @@ export function Admin() {
   }
 
   async function moderate(id, action) {
+    if (busy) return;
     setBusy(true);
     setError('');
     setMessage('');

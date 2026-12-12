@@ -391,8 +391,10 @@ function account(state, user, method, section, id, body) {
       const item = find(state.listings, id, 'Listing');
       if (item.status === 'withdrawn') fail(404, 'Listing not found.');
       if (!saved.includes(id)) saved.unshift(id);
-    } else state.saved[user.id] = saved.filter(item => item !== id);
-    if (method === 'PUT') state.saved[user.id] = saved;
+      state.saved[user.id] = saved;
+    } else {
+      state.saved[user.id] = saved.filter(item => item !== id);
+    }
     return null;
   }
   if (section === 'notifications') {

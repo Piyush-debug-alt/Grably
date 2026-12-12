@@ -3,7 +3,7 @@ import { flushSync } from 'react-dom';
 import { Link, Navigate, NavLink, Outlet, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { AccountForm, Protected, useAuth } from './auth';
 import { Activity, AccountNavigation, Marketplace, Notifications, Profile, Saved, Settings, PersonalImpact } from './Account';
-import { demoMode, owners, receivers, roleNames } from './api';
+import { demoMode, owners, receivers, roleNames, useResource } from './api';
 import { Browse, CreateListing, EditListing, ListingDetails, ManageListings } from './Listings';
 import { Chat, Messages, PickupRequests, Requests } from './Requests';
 import { Admin, EventDetails, EventEditor, Events, Impact } from './Community';
@@ -34,6 +34,17 @@ export default function App() {
   const [accountPanel, setAccountPanel] = useState('');
   const [nearby, setNearby] = useState(null);
   const [area, setArea] = useState('');
+  const notifications = useResource(user ? '/account/notifications' : null, user?.id);
+  const reloadNotifications = notifications.reload;
+  useEffect(() => {
+    if (!user?.id) return;
+    const timer = window.setInterval(reloadNotifications, 20000);
+    window.addEventListener('focus', reloadNotifications);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', reloadNotifications);
+    };
+  }, [user?.id, reloadNotifications]);
   useEffect(() => {
     const path = location.pathname;
     const name = titles[path] || (path.startsWith('/listings/') ? 'Food listing' :
@@ -171,7 +182,7 @@ export default function App() {
         <div className="header-actions">
           {themeControl}
           {user ? <>
-            <Notifications key={user.id} open={accountPanel === 'notifications'} toggle={() => { setMenu(false); setAccountPanel(accountPanel === 'notifications' ? '' : 'notifications'); }} close={() => setAccountPanel('')} />
+            <Notifications resource={notifications} open={accountPanel === 'notifications'} toggle={() => { setMenu(false); setAccountPanel(accountPanel === 'notifications' ? '' : 'notifications'); }} close={() => setAccountPanel('')} />
             <AccountMenu user={user} logout={logout} open={accountPanel === 'account'} toggle={() => { setMenu(false); setAccountPanel(accountPanel === 'account' ? '' : 'account'); }} close={() => setAccountPanel('')} />
           </> : !loading && <>
             <NavLink className="header-sign-in" to="/login">Sign In</NavLink>
@@ -183,7 +194,7 @@ export default function App() {
   const connection = connectionError && <div className="connection-state" role="alert">
       <span>Connected mode · {connectionError}</span><button className="secondary" onClick={() => window.location.reload()}>Retry connection</button>
     </div>;
-  const Layout = user ? MarketplaceLayout : PublicLayout;
+  const layout = user ? 'marketplace-layout' : 'public-layout';
   const workspace = { navigation, connection, error };
   return <>
     <a className="skip" href="#main">Skip to content</a>
@@ -193,7 +204,7 @@ export default function App() {
           <Route path="/register" element={<AccountForm key="register" register />} />
         </Route>
         <Route element={<Protected><Workspace {...workspace} type="account" /></Protected>}>
-          <Route path="/activity" element={<Activity />} />
+          <Route path="/activity" element={<Activity notifications={notifications} />} />
           <Route path="/profile" element={<Profile />} />
           <Route path="/settings" element={<Settings theme={theme} toggleTheme={toggleTheme} />} />
           <Route path="/saved" element={<Saved />} />
@@ -202,7 +213,7 @@ export default function App() {
           <Route path="/incoming" element={<Protected roles={owners}><Requests key="incoming" incoming /></Protected>} />
           <Route path="/pickups" element={<Protected roles={[...owners, ...receivers]}><PickupRequests key="pickups" /></Protected>} />
           <Route path="/collection-history" element={<Protected roles={[...owners, ...receivers]}><PickupRequests key="history" history /></Protected>} />
-          <Route path="/notifications" element={<Notifications page />} />
+          <Route path="/notifications" element={<Notifications resource={notifications} page />} />
           <Route path="/my-impact" element={<PersonalImpact />} />
           <Route path="/events/joined" element={<Events key="joined" joined />} />
           <Route path="/events/mine" element={<Protected roles={['organiser']}><Events key="mine" mine /></Protected>} />
@@ -218,7 +229,7 @@ export default function App() {
           <Route path="/listings/new" element={<Protected roles={owners}><CreateListing /></Protected>} />
           <Route path="/listings/:id/edit" element={<Protected roles={owners}><EditListing /></Protected>} />
         </Route>
-        <Route element={<Layout {...workspace} homePath={homePath} teamLink={teamLink} fullWidth={fullWidthHome} />}>
+        <Route element={<SiteLayout {...workspace} layout={layout} homePath={homePath} teamLink={teamLink} fullWidth={fullWidthHome} />}>
           <Route path="/" element={home} />
           <Route path="/help" element={<Help />} />
           <Route path="/browse" element={<Browse nearby={nearby} setNearby={setNearby} />} />
@@ -239,14 +250,6 @@ export default function App() {
         </Route>
       </Routes>
   </>;
-}
-
-function PublicLayout(props) {
-  return <SiteLayout {...props} layout="public-layout" />;
-}
-
-function MarketplaceLayout(props) {
-  return <SiteLayout {...props} layout="marketplace-layout" />;
 }
 
 function SiteLayout({ navigation, layout, homePath, teamLink, fullWidth, connection, error }) {

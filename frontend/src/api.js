@@ -1,3 +1,9 @@
+import { useCallback, useEffect, useState } from 'react';
+import { demoApi } from './demo';
+
+// Demo data is available only when explicitly enabled on the Vite dev server.
+export const demoMode = import.meta.env.DEV && import.meta.env.VITE_GRABLY_MODE === 'demo';
+
 export const categories = ['Cooked food', 'Groceries', 'Produce', 'Bakery', 'Other'];
 export const units = ['kg', 'L', 'servings', 'items'];
 export const roleNames = { donor: 'Donor / Seller', receiver: 'Receiver / Buyer', ngo: 'NGO', organiser: 'Event organiser', admin: 'Administrator' };
@@ -63,35 +69,36 @@ export function position() {
     );
   });
 }
-export function useResource(path) {
-  const [result, setResult] = useState({ path: null, data: null, error: '' });
+export function useResource(path, accountId) {
+  const [result, setResult] = useState(null);
   const [version, setVersion] = useState(0);
+  const reload = useCallback(() => setVersion(value => value + 1), []);
   useEffect(() => {
     if (!path) return;
     const controller = new AbortController();
     api(path, { signal: controller.signal })
       .then(data => {
-        if (!controller.signal.aborted) setResult({ path, data, error: '' });
+        if (!controller.signal.aborted) setResult({ path, accountId, data, error: '' });
       })
       .catch(error => {
-        if (!controller.signal.aborted) setResult({ path, data: null, error: error.message });
+        if (!controller.signal.aborted) setResult({ path, accountId, data: null, error: error.message });
       });
     return () => controller.abort();
-  }, [path, version]);
+  }, [path, accountId, version]);
   useEffect(() => {
     if (!demoMode || !path) return;
-    function refresh() { setVersion(value => value + 1); }
-    window.addEventListener('grably-demo-update', refresh);
-    window.addEventListener('storage', refresh);
+    window.addEventListener('grably-demo-update', reload);
+    window.addEventListener('storage', reload);
     return () => {
-      window.removeEventListener('grably-demo-update', refresh);
-      window.removeEventListener('storage', refresh);
+      window.removeEventListener('grably-demo-update', reload);
+      window.removeEventListener('storage', reload);
     };
-  }, [path]);
+  }, [path, reload]);
+  const current = result && result.path === path && result.accountId === accountId;
   return {
-    data: result.path === path ? result.data : null,
-    error: result.path === path ? result.error : '',
-    reload: () => setVersion(value => value + 1),
+    data: current ? result.data : null,
+    error: current ? result.error : '',
+    reload,
   };
 }
 
@@ -103,9 +110,4 @@ export function useClock() {
   }, []);
   return now;
 }
-import { useEffect, useState } from 'react';
-import { demoApi } from './demo';
-
-// Demo data is available only when explicitly enabled on the Vite dev server.
-export const demoMode = import.meta.env.DEV && import.meta.env.VITE_GRABLY_MODE === 'demo';
 

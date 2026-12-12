@@ -6,10 +6,9 @@ function fail(status, message) {
 }
 
 function text(value, label, limit) {
-  if (typeof value !== 'string' || !value.trim() || value.trim().length > limit) {
-    fail(400, label + ' must be 1–' + limit + ' characters.');
-  }
-  return value.trim();
+  const trimmed = typeof value === 'string' ? value.trim() : '';
+  if (!trimmed || trimmed.length > limit) fail(400, label + ' must be 1–' + limit + ' characters.');
+  return trimmed;
 }
 
 function number(value, label, min, max) {

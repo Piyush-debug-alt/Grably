@@ -100,9 +100,10 @@ router.get('/incoming', listingOwner, async (req, res) => {
 router.get('/messages/recent', async (req, res) => {
   const id = req.user.id;
   const rows = await sql('SELECT id, listing_name FROM requests WHERE owner_id=? OR receiver_id=?', [id, id]);
+  if (!rows.length) return res.json([]);
   const names = new Map(rows.map(row => [row.id, row.listing_name]));
   const messages = await Message.find({
-    requestId: { $in: rows.map(row => row.id) }, $or: [{ senderId: id }, { receiverId: id }],
+    requestId: { $in: [...names.keys()] }, $or: [{ senderId: id }, { receiverId: id }],
   }).sort({ createdAt: -1 }).limit(5).select('requestId senderId text createdAt').lean();
   res.json(messages.map(message => ({
     id: String(message._id), requestId: message.requestId, name: names.get(message.requestId),

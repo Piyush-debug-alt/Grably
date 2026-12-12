@@ -452,7 +452,7 @@ details p { color: var(--muted); margin-top: 8px; }
 .results-toolbar p { margin: 0; color: var(--muted); }
 .sort-control { display: flex; align-items: center; gap: 6px; font-size: .875rem; }
 .sort-control select { width: auto; min-height: 36px; padding: 4px 8px; }
-.view-toggle { display: flex; gap: 4px; }
+.view-toggle { display: flex; flex-wrap: wrap; gap: 4px; }
 .destructive { color: var(--danger); background: var(--danger-bg); border-color: var(--danger); }
 .destructive:hover:enabled { color: var(--canvas); background: var(--danger); }
 .destructive:focus-visible { outline-color: var(--danger); }
@@ -563,8 +563,7 @@ details p { color: var(--muted); margin-top: 8px; }
 .account-avatar { display: grid; place-items: center; width: 28px; height: 28px; flex: none;
   background: var(--soft); color: var(--accent); border-radius: 50%; font-size: .75rem; }
 .account-menu > div { min-width: min(232px, calc(100vw - 32px)); }
-.account-menu a, .account-menu button { display: flex; align-items: center; justify-content: flex-start; gap: 8px; }
-.account-menu a, .account-menu button { text-decoration: none; }
+.account-menu a, .account-menu button { display: flex; align-items: center; justify-content: flex-start; gap: 8px; text-decoration: none; }
 .account-menu a svg { color: var(--muted); flex: none; }
 .account-menu .account-identity { display: flex; align-items: center; justify-content: space-between; gap: 8px;
   min-width: 0; padding: 8px; border-bottom: 1px solid var(--line); }
@@ -751,7 +750,6 @@ details p { color: var(--muted); margin-top: 8px; }
 .browse-tools .filter-toggle { margin: 0; padding-inline: 12px; align-self: stretch; }
 .filter-count { color: var(--accent); background: var(--soft); min-width: 20px; text-align: center; border-radius: 4px; }
 .results-toolbar h2 { margin: 0; color: var(--heading); }
-.results-toolbar .view-toggle button { width: 36px; padding: 0; }
 .filter-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .filter-chips button { min-height: 32px; padding: 4px 8px; gap: 6px; font-size: .875rem; }
 .filter-chips .clear-filters { background: transparent; color: var(--accent); border-color: transparent; }

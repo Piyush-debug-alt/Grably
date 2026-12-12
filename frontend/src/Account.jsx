@@ -20,6 +20,7 @@ export function Profile() {
   }, [message]);
   async function save(event) {
     event.preventDefault();
+    if (busy) return;
     const body = Object.fromEntries(new FormData(event.currentTarget));
     setBusy(true);
     setMessage('');
@@ -103,18 +104,10 @@ export function Settings({ theme, toggleTheme }) {
   </>;
 }
 
-export function Notifications({ page = false, open, toggle, close }) {
+export function Notifications({ resource, page = false, open, toggle, close }) {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  const { data, error: loadError, reload } = useResource('/account/notifications');
-  useEffect(() => {
-    const timer = window.setInterval(reload, 20000);
-    window.addEventListener('focus', reload);
-    return () => {
-      window.clearInterval(timer);
-      window.removeEventListener('focus', reload);
-    };
-  }, []);
+  const { data, error: loadError, reload } = resource;
 
   async function read(id) {
     setError('');
@@ -423,7 +416,7 @@ export function PersonalImpact() {
   </>;
 }
 
-export function Activity() {
+export function Activity({ notifications }) {
   const { user } = useAuth();
   const organiser = user.role === 'organiser';
   return <>
@@ -434,7 +427,7 @@ export function Activity() {
       {organiser && <OrganiserEvents />}
       {owners.includes(user.role) && <DonorDashboard organiser={organiser} />}
       {receivers.includes(user.role) && <ReceiverDashboard ngo={user.role === 'ngo'} />}
-      <div className="dashboard-columns"><RecentMessages /><RecentNotifications /></div>
+      <div className="dashboard-columns"><RecentMessages /><RecentNotifications resource={notifications} /></div>
     </>}
   </>;
 }
@@ -581,8 +574,8 @@ function RecentMessages() {
   </section>;
 }
 
-function RecentNotifications() {
-  const { data, error } = useResource('/account/notifications');
+function RecentNotifications({ resource }) {
+  const { data, error } = resource;
   return <section className="dashboard-section">
     <div className="heading"><h2>Recent activity</h2>{data?.unread > 0 && <span className="badge">{data.unread} unread</span>}</div>
     {!data && <p role={error ? 'alert' : 'status'}>{error || 'Loading activity…'}</p>}

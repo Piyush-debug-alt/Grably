@@ -53,6 +53,7 @@ export function Requests({ incoming = false, fixedStatus = '' }) {
   }, [hash, data]);
 
   async function act(item, action) {
+    if (busy) return;
     if (action === 'pickup' && pickup?.id === item.id) {
       setPickup(null);
       return;

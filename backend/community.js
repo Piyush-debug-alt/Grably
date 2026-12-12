@@ -42,14 +42,17 @@ router.get('/saved', async (req, res) => {
   if (!ids.length) return res.json([]);
   const items = await Listing.find({ _id: { $in: ids } }).lean();
   const orders = await sql('SELECT listing_id, status FROM orders WHERE listing_id IN (' + ids.map(() => '?').join(',') + ')', ids);
+  const listingsById = new Map(items.map(item => [String(item._id), item]));
+  const ordersByListing = new Map(orders.map(order => [order.listing_id, order]));
+  const now = new Date();
   res.json(ids.map(id => {
-    const item = items.find(value => String(value._id) === id);
+    const item = listingsById.get(id);
     if (!item) return { id, name: 'Unavailable listing', status: 'unavailable' };
     const saved = publicListing(item);
-    const order = orders.find(value => value.listing_id === id);
+    const order = ordersByListing.get(id);
     if (saved.status === 'withdrawn') return { id, name: saved.name, status: 'withdrawn' };
     if (saved.status === 'collected' || order?.status === 'collected') saved.status = 'collected';
-    else if (item.expiresAt <= new Date() || order?.status === 'expired') saved.status = 'expired';
+    else if (item.expiresAt <= now || order?.status === 'expired') saved.status = 'expired';
     else if (order) saved.status = order.status === 'approved' ? 'reserved' : 'unavailable';
     return saved;
   }));
@@ -99,8 +102,10 @@ router.post('/reports', async (req, res) => {
 
 router.get('/reports', admins, async (req, res) => {
   const reports = await sql('SELECT id, listing_id AS listingId, reason, notes, status, created_at AS createdAt FROM listing_reports ORDER BY id DESC LIMIT 100');
+  if (!reports.length) return res.json([]);
   const items = await Listing.find({ _id: { $in: reports.map(report => report.listingId) } }).select('name').lean();
-  res.json(reports.map(report => ({ ...report, listingName: items.find(item => String(item._id) === report.listingId)?.name })));
+  const names = new Map(items.map(item => [String(item._id), item.name]));
+  res.json(reports.map(report => ({ ...report, listingName: names.get(report.listingId) })));
 });
 
 router.patch('/reports/:id', admins, async (req, res) => {
