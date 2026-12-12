@@ -1,62 +1,39 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { useClock, useResource, formatDate, demoMode } from './api';
+import { useClock, useResource, formatDate, foodQuantity, demoMode } from './api';
 import { ListingCard } from './Listings';
-import { CategoryIcon } from './Icons';
+import { CategoryIcon, Icon } from './Icons';
 
 const steps = [
-  ['Receiver / Buyer', [
-    ['Discover food', 'Browse surplus meals and groceries nearby.', 'find'],
-    ['Request food', 'Choose an available listing and send a request.', 'form'],
-    ['Coordinate pickup', 'After approval, view the pickup address and talk with the donor in chat.', 'chat'],
-    ['Collect food', 'Pick up your food and confirm the collection.', 'check'],
+  ['Find food', [
+    ['Browse nearby', 'Individuals and NGOs can browse free donations and food for sale around an approximate pickup area.'],
+    ['Request and chat', 'Sign in to request a listing and speak with its publisher.'],
+    ['Pick up before expiry', 'After approval, open the private pickup details in chat or My Requests. Confirm collection after the handover.'],
   ]],
-  ['Donor / Seller', [
-    ['Capture food', 'Take a photograph with Grably’s live camera.', 'camera'],
-    ['Create a listing', 'Enter food details, quantity, expiry and a private pickup address.', 'form'],
-    ['Approve a request', 'Review incoming requests and choose a receiver.', 'check'],
-    ['Share food', 'Arrange pickup in chat and confirm the handover.', 'chat'],
-  ]],
-  ['NGO', [
-    ['Discover donations', 'Filter the food listings to find donations nearby.', 'find'],
-    ['Request donations', 'Choose food your organisation can use.', 'form'],
-    ['Coordinate collection', 'Arrange pickup with the donor after approval.', 'chat'],
-    ['Redistribute food', 'Collect and redistribute the food responsibly.', 'check'],
-  ]],
-  ['Event Organiser', [
-    ['Create an event', 'Publish event details and set the number of seats.', 'calendar'],
-    ['Manage participation', 'Track joins and remaining seats in My Events.', 'form'],
-    ['Complete the event', 'Find the completed event in My Events and set aside suitable surplus food.', 'check'],
-    ['Donate leftovers', 'Create a donation from the completed event.', 'camera'],
+  ['Share food', [
+    ['Capture and list', 'Take a live photo. Choose donation or sale, then set the quantity, expiry and private pickup details.'],
+    ['Review requests', 'Open Incoming Requests and approve one person to collect the listing.'],
+    ['Confirm handover', 'Use chat to arrange the pickup and mark the food collected once it has changed hands.'],
   ]],
 ];
-const stepIcons = {
-  find: 'M10 17a7 7 0 1 0 0-14 7 7 0 0 0 0 14Zm5-2 5 5',
-  form: 'M6 3h8l4 4v14H6V3Zm8 0v5h4M9 12h6m-6 4h6',
-  chat: 'M4 5h16v11h-9l-5 4v-4H4V5Zm4 5h8m-8 3h5',
-  check: 'M20 7 10 17l-5-5',
-  camera: 'M3 7h5l2-3h4l2 3h5v13H3V7Zm12 6a3 3 0 1 0-6 0 3 3 0 0 0 6 0Z',
-  calendar: 'M4 6h16v14H4V6Zm0 4h16M8 3v5m8-5v5',
-};
-const groups = [
-  ['Households', 'Share extra portions or groceries you can safely pass on.', '/listings/new', 'Donate'],
-  ['Restaurants', 'List surplus as a donation or a sale and give people a clear pickup window.', '/listings/new?type=sale', 'List surplus'],
-  ['NGOs', 'Find donations that your organisation can collect and redistribute.', '/browse?type=donation', 'Browse donations'],
-  ['Event organisers', 'Create a community event or share safe leftovers after it ends.', '/events', 'Explore events'],
-  ['Individuals', 'Look for meals and groceries in your area before creating an account.', '/browse', 'Explore food'],
+const categories = [
+  ['Cooked food', 'category=Cooked+food', 'cooked'], ['Groceries', 'category=Groceries', 'groceries'],
+  ['Fruit & vegetables', 'category=Produce', 'produce'], ['Bakery', 'category=Bakery', 'bakery'],
+  ['Free donations', 'type=donation', 'donation'], ['Surplus sales', 'type=sale', 'sale'],
 ];
 const faqs = [
-  ['How do I donate food?', 'Sign in with a donor, receiver or event organiser account, choose Donate Food and capture a live photo. Include the quantity, expiry and any known allergens.'],
-  ['Can I sell surplus food?', 'Yes. Choose Sale and set a price in INR. Agree on payment directly with the receiver.'],
-  ['How do I request and collect food?', 'Open an available listing and send a request. After approval, use the pickup address and request chat to agree on collection.'],
-  ['When do I need an account?', 'You can browse food, events, impact and help as a visitor. Sign in to publish, save, request, report, chat or join.'],
-  ['How should I check food safety?', 'Read the donor’s ingredients, allergens, handling notes and expiry. Ask about anything unclear and decline food if you are unsure it is safe.'],
-  ['Who can see my location?', 'Visitors see your approximate area and rounded map position. The private pickup address is available to you and to the receiver with an active approval.'],
+  ['Which accounts can publish food?', 'Donors, receivers and event organisers can donate or sell. NGO accounts can request donations and paid food for collection.'],
+  ['How do I pay for a sale?', 'The publisher lists the price in INR. Agree on payment and collection directly with the publisher.'],
+  ['When should I allow camera and location access?', 'Allow camera and location access when you capture a listing photo. Browsing works without either permission. To use Nearby, allow your browser to share your current location.'],
+  ['What happens when a listing expires?', 'It leaves public discovery. New requests, pickup access for receivers and collection confirmation are blocked after expiry.'],
+  ['How do I report a listing?', 'Sign in and choose Report listing on the food detail page. Select the reason so an administrator can review it.'],
 ];
 
 function sectionStatus(resource, empty) {
-  if (resource.error) return <p className="notice" role="status">Live data is temporarily unavailable. <button className="secondary" onClick={resource.reload}>Retry</button></p>;
-  if (!resource.data) return <p role="status">Loading…</p>;
+  if (resource.error) return <div className="section-state notice error" role="alert">
+    <p>This section could not load.</p><button className="secondary" onClick={resource.reload}>Try again</button>
+  </div>;
+  if (!resource.data) return <p className="section-state" role="status">Loading…</p>;
   return empty;
 }
 
@@ -65,25 +42,25 @@ function HomeSection({ id, band, children }) {
 }
 
 function HowItWorks() {
-  const [role, setRole] = useState(0);
   return <HomeSection id="how">
     <h2>How Grably works</h2>
-    <div className="process-roles" role="group" aria-label="Choose a role">
-      {steps.map(([label], index) => <button type="button" key={label} aria-pressed={role === index} onClick={() => setRole(index)}>{label}</button>)}
+    <div className="workflows">
+      {steps.map(([label, items]) => <section key={label}>
+        <h3>{label}</h3>
+        <ol>{items.map(([title, description]) => <li key={title}>
+          <strong>{title}</strong><p>{description}</p>
+        </li>)}</ol>
+      </section>)}
     </div>
-    <ol className="process-steps" key={role}>
-      {steps[role][1].map(([title, description, icon], index) => <li key={title}>
-        <span className="process-number" aria-hidden="true">{index + 1}</span>
-        <div>
-          <h3><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={stepIcons[icon]} /></svg>{title}</h3>
-          <p>{description}</p>
-        </div>
-      </li>)}
-    </ol>
+    <div className="event-tip">
+      <Icon name="calendar" />
+      <div><h3>Hosting an event?</h3><p>Create an event with a seat limit. After it ends, donate leftover food from My Events.</p></div>
+      <Link to="/events">Browse events</Link>
+    </div>
   </HomeSection>;
 }
 
-const heroTitle = 'Good food belongs on a plate.';
+const heroTitle = 'Surplus food for local pickup';
 
 function HeroHeading() {
   const [length, setLength] = useState(() =>
@@ -105,6 +82,20 @@ function HeroHeading() {
   </h1>;
 }
 
+function PickupPreview() {
+  return <figure className="pickup-preview">
+    <figcaption>From listing to pickup</figcaption>
+    <ol>
+      <li><span className="pickup-step-icon"><Icon name="location" /></span>
+        <div><strong>Approximate area</strong><p>Visible on the public map</p></div></li>
+      <li><span className="pickup-step-icon"><Icon name="chat" /></span>
+        <div><strong>Request and arrange collection</strong><p>Talk with the person sharing the food</p></div></li>
+      <li><span className="pickup-step-icon"><Icon name="lock" /></span>
+        <div><strong>Private pickup details</strong><p>Shared with the approved requester</p></div></li>
+    </ol>
+  </figure>;
+}
+
 export function Home() {
   useEffect(() => {
     if (!('IntersectionObserver' in window) || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
@@ -115,12 +106,13 @@ export function Home() {
         observer.unobserve(entry.target);
       }
     }, { rootMargin: '0px 0px -28px' });
-    for (const section of document.querySelectorAll('.home-section')) observer.observe(section);
+    for (const section of document.querySelectorAll('#how, #food, #upcoming, #community-impact')) observer.observe(section);
     return () => observer.disconnect();
   }, []);
-  const food = useResource('/listings');
-  const events = useResource('/events');
-  const impact = useResource('/impact');
+  const filter = demoMode ? '' : '?excludeDemo=1';
+  const food = useResource('/listings' + filter);
+  const events = useResource('/events' + filter);
+  const impact = useResource('/impact' + filter);
   const now = useClock();
   const active = food.data?.listings.filter(item => Date.parse(item.expiresAt) > now).slice(0, 3);
   const upcoming = events.data?.filter(item => Date.parse(item.startsAt) > now).slice(0, 3);
@@ -128,41 +120,41 @@ export function Home() {
     <section id="top" className="hero"><div className="shell home-hero">
       <div className="hero-copy">
         <HeroHeading />
-        <p>Find surplus meals and groceries for local pickup. Share what your household, restaurant or event has left over.</p>
+        <p>Donate or sell extra meals and groceries from your household, restaurant or event. Nearby people and NGOs can request food and arrange collection.</p>
         <div className="actions hero-actions">
-          <Link className="button" to="/register">Sign Up</Link>
-          <Link className="button outline" to="/login">Sign In</Link>
+          <Link className="button" to="/browse">Explore Food</Link>
+          <Link className="button secondary" to="/register">Get Started</Link>
         </div>
       </div>
+      <PickupPreview />
     </div></section>
     <HowItWorks />
-    <HomeSection band>
+    <HomeSection id="categories" band>
       <h2>Explore categories</h2>
-      <div className="category-grid">{[['Cooked food', 'category=Cooked+food', 'cooked'], ['Groceries', 'category=Groceries', 'groceries'], ['Fruits & vegetables', 'category=Produce', 'produce'], ['Bakery products', 'category=Bakery', 'bakery'], ['Donations', 'type=donation', 'donation'], ['Surplus for sale', 'type=sale', 'sale']].map(([label, query, icon]) =>
-        <Link key={label} to={'/browse?' + query}><CategoryIcon name={icon} size={24} />{label}</Link>
+      <div className="category-grid">{categories.map(([label, query, icon]) =>
+        <Link key={label} to={'/browse?' + query}><CategoryIcon name={icon} size={20} />{label}</Link>
       )}</div>
     </HomeSection>
-    <HomeSection id="food" band>
+    <HomeSection id="food">
       <div className="heading"><h2>Available food</h2><Link to="/browse">View all listings</Link></div>
-      {active?.length ? <div className="cards">{active.map(item => <ListingCard key={item.id} listing={item} now={now} />)}</div> : sectionStatus(food, <p>There’s no food available yet. <Link to="/listings/new">Share the first listing.</Link></p>)}
+      {active?.length ? <div className="cards">{active.map(item => <ListingCard key={item.id} listing={item} now={now} />)}</div> :
+        sectionStatus(food, <p className="section-state">No food is available right now. <Link to="/listings/new?type=donation">Share surplus food</Link></p>)}
     </HomeSection>
-    <HomeSection id="upcoming">
+    <HomeSection id="upcoming" band>
       <div className="heading"><h2>Upcoming events</h2><Link to="/events">View all events</Link></div>
-      {upcoming?.length ? <div className="cards">{upcoming.map(event => <article className="panel" key={event.id}>
-        <h3><Link to={'/events/' + event.id}>{event.name}</Link></h3><p>{formatDate(event.startsAt)} · {event.area}</p><p>{event.remainingSeats} seats available</p>
-      </article>)}</div> : sectionStatus(events, <p>No upcoming events. <Link to="/events">Browse events</Link></p>)}
-    </HomeSection>
-    <HomeSection>
-      <h2>Who can use Grably</h2>
-      <div className="community-list">{groups.map(([name, detail, url, action]) => <article key={name}>
-        <h3>{name}</h3><p>{detail}</p>
-        <Link to={url}>{action}</Link>
-      </article>)}</div>
+      {upcoming?.length ? <ul className="home-events">{upcoming.map(event => <li key={event.id}>
+        <div><h3><Link to={'/events/' + event.id}>{event.name}</Link></h3>
+          <p><time dateTime={event.startsAt}>{formatDate(event.startsAt)}</time> · {event.area}</p></div>
+        <span>{!event.remainingSeats ? 'Full' : event.remainingSeats === 1 ? '1 seat left' : event.remainingSeats + ' seats left'}</span>
+      </li>)}</ul> : sectionStatus(events, <p className="section-state">No upcoming events are listed yet.</p>)}
     </HomeSection>
     <Safety />
-    <HomeSection band>
-      <div className="heading"><h2>Grably’s impact</h2><Link to="/impact">View impact</Link></div>
-      {impact.data ? <dl className="home-stats">{[['Food listings', impact.data.totalListings], ['Collections completed', impact.data.completedCollections], ['Community events', impact.data.totalEvents]].map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl> : sectionStatus(impact)}
+    <HomeSection id="community-impact" band>
+      <div className="heading"><h2>Community impact</h2><Link to="/impact">View impact</Link></div>
+      {impact.data?.completedCollections ? <div className="home-impact">
+        <p><strong>{impact.data.completedCollections.toLocaleString('en-IN')}</strong> completed {impact.data.completedCollections === 1 ? 'collection' : 'collections'}</p>
+        <ul>{impact.data.quantities.map(({ quantity, unit }) => <li key={unit}>{foodQuantity(quantity, unit)} collected</li>)}</ul>
+      </div> : sectionStatus(impact, <p className="section-state">No completed collections yet. Food totals appear once a pickup is confirmed.</p>)}
     </HomeSection>
     <About />
     <Faq />
@@ -172,21 +164,20 @@ export function Home() {
 
 function Safety() {
   return <HomeSection id="safety">
-      <h2>Trust, privacy and food safety</h2>
+      <h2>Food safety and pickup privacy</h2>
       <div className="safety-grid">
         <div>
           <h3>Before you share or collect</h3>
-          <p>Use clean, covered containers, separate raw and cooked food, and follow safe storage instructions. Share known allergens and use the expiry countdown to plan collection. Ask the donor if anything is unclear.</p>
-          <p>{demoMode ? 'Demo photos stay in the current tab. Pickup details and messages are fictional examples.' :
-            'Grably records the time of capture on the server and stores a protected hash of the capture location.'} A photo cannot verify food safety, allergens or authenticity.</p>
+          <p>Use clean containers, store food at safe temperatures and list known allergens. Ask the publisher about storage or ingredients if you are unsure.</p>
+          <p>A camera photo and expiry timer cannot establish whether food is safe. Only share or collect food you are confident has been handled safely.</p>
           <p id="reporting">Use <strong>Report listing</strong> on a listing’s detail page if something looks unsafe or misleading.</p>
           <p><a href="https://www.fssai.gov.in/upload/uploadfiles/files/Gazette_Notification_Surplus_Food_06_08_2019.pdf">FSSAI surplus food guidance</a> · <a href="https://www.who.int/activities/promoting-safe-food-handling/five-key-to-safer-food/">WHO’s five keys to safer food</a></p>
         </div>
         <div id="privacy">
           <h3>What others can see</h3>
-          <p>Public listings show your display name, food details and an approximate map location. The pickup view is available to the owner and the receiver with active approval.</p>
+          <p>Your display name, listing description, photograph and approximate pickup area are public. Exact pickup details are visible to the publisher and the requester with active approval.</p>
           <p>{demoMode ? 'Demo privacy is an interface simulation. Use fictional information and keep personal details out of listings and messages.' :
-            'Only request participants can open their chat. Your theme and recently viewed listings are kept in this browser. Keep personal details out of public listing fields.'}</p>
+            'Only request participants can open their chat. Keep private addresses and personal details out of public text and photographs.'}</p>
         </div>
       </div>
   </HomeSection>;
@@ -194,10 +185,8 @@ function Safety() {
 
 function About() {
   return <HomeSection id="about" band><div className="mission">
-      <h2>About Grably and our mission</h2>
-      <p className="mission-lead">A meal left over in one kitchen can be useful in another.</p>
-      <p>Households can share extra portions, restaurants can donate or sell unsold food, NGOs can coordinate redistribution, and event organisers can offer leftovers. Grably is built around surplus and responsible local pickup. People arrange collection together through a request and approval process.</p>
-      <p>Keeping usable food in the community helps reduce waste and makes it easier to share what is already available.</p>
+      <h2>About Grably</h2>
+      <p>Grably is a Chitkara University student project that helps people keep surplus food in their neighbourhood. Households, restaurants and event organisers can list extra food for donation or sale. Individuals and NGOs can request what they need and arrange local pickup.</p>
   </div></HomeSection>;
 }
 
@@ -211,8 +200,7 @@ function Faq() {
 export function Help() {
   return <article className="help-page"><h1>Help with Grably</h1><HowItWorks /><Safety /><Faq />
     <HomeSection id="contact"><h2>Getting help</h2>
-      <p>Use request chat to coordinate a pickup. Use the report option on a listing to flag an issue for moderation.</p>
-      <p className="muted">Grably does not offer a general support inbox or an account recovery service.</p>
+      <p>For questions about a particular pickup, open its request chat. To flag a food listing for moderation, use the report option on its details page.</p>
     </HomeSection><About /></article>;
 }
 
@@ -239,19 +227,16 @@ export function Team() {
         </div>
       </article>)}
     </div>
-    <p className="team-credit muted">Project guidance by Dr. Astha Gupta</p>
   </div></section>;
 }
 
 export function Footer({ homePath, teamLink }) {
-  const help = homePath === '/' ? '/' : '/help';
+  const information = homePath === '/' ? '/' : '/help';
   const groups = [
-    ['Explore', [['Explore Food', '/browse'], ['Free Donations', '/browse?type=donation'],
-      ['Surplus Sales', '/browse?type=sale'], ['Events', '/events']]],
-    ['Grably', [['About Us', help + '#about'], ['Our Team', teamLink],
-      ['How It Works', help + '#how'], ['Our Impact', '/impact']]],
-    ['Help and Safety', [['Frequently Asked Questions', help + '#faq'], ['Food Safety', help + '#safety'],
-      ['Privacy Information', help + '#privacy'], ['Reporting guidance', help + '#reporting'], ['Getting help', '/help#contact']]],
+    ['Explore', [['Explore Food', '/browse'], ['Events', '/events'], ['Community impact', '/impact']]],
+    ['Grably', [['How It Works', information + '#how'], ['About', information + '#about'], ['Our Team', teamLink]]],
+    ['Help and safety', [['Help', '/help'], ['Food safety', '/help#safety'],
+      ['Pickup privacy', '/help#privacy'], ['Report a listing', '/help#reporting']]],
   ];
   return <footer className="site-footer"><div className="shell">
     <div className="footer-main">

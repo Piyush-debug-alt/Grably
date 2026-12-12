@@ -8,23 +8,29 @@ const { mongoId } = require('./validation');
 const admin = express.Router();
 admin.use(authenticate, allow('admin'));
 
-async function stats() {
+async function stats(excludeDemo = false) {
+  const filters = excludeDemo ? { demo: { $ne: true } } : {};
   const [listings, orders, events] = await Promise.all([
-    Listing.aggregate([{ $group: { _id: '$type', count: { $sum: 1 } } }]),
+    Listing.aggregate([{ $match: filters }, { $group: { _id: '$type', count: { $sum: 1 } } }]),
     sql("SELECT listing_id, unit, quantity FROM orders WHERE status='collected'"),
-    Event.countDocuments(),
+    Event.countDocuments(filters),
   ]);
   const donations = listings.find(row => row._id === 'donation')?.count || 0;
   const sales = listings.find(row => row._id === 'sale')?.count || 0;
   // A collected SQL order counts once. Its Mongo listing retains its original type.
-  const collectedListings = await Listing.find({ _id: { $in: orders.map(order => order.listing_id) } }).select('type').lean();
+  const collectedListings = await Listing.find({ ...filters, _id: { $in: orders.map(order => order.listing_id) } }).select('type').lean();
+  let completed = orders;
+  if (excludeDemo) {
+    const listingIds = new Set(collectedListings.map(item => String(item._id)));
+    completed = orders.filter(order => listingIds.has(order.listing_id));
+  }
   const totals = new Map();
-  for (const order of orders) {
+  for (const order of completed) {
     totals.set(order.unit, (totals.get(order.unit) || 0) + Math.round(Number(order.quantity) * 100));
   }
   return {
-    totalListings: donations + sales, donations, sales, completedCollections: orders.length,
-    completedOrders: orders.length, totalEvents: events,
+    totalListings: donations + sales, donations, sales, completedCollections: completed.length,
+    completedOrders: completed.length, totalEvents: events,
     completedDonations: collectedListings.filter(item => item.type === 'donation').length,
     completedSales: collectedListings.filter(item => item.type === 'sale').length,
     quantities: [...totals].sort(([a], [b]) => a.localeCompare(b)).map(([unit, quantity]) => ({ unit, quantity: quantity / 100 })),
@@ -32,7 +38,7 @@ async function stats() {
 }
 
 async function impact(req, res) {
-  res.json(await stats());
+  res.json(await stats(req.query.excludeDemo === '1'));
 }
 
 admin.get('/users', async (req, res) => {

@@ -39,7 +39,9 @@ async function viewer(req) {
 
 router.get('/', async (req, res) => {
   const user = await viewer(req);
-  const events = await Event.find({ cancelled: false, endsAt: { $gt: new Date() } }).sort({ startsAt: 1 }).limit(100).lean();
+  const filters = { cancelled: false, endsAt: { $gt: new Date() } };
+  if (req.query.excludeDemo === '1') filters.demo = { $ne: true };
+  const events = await Event.find(filters).sort({ startsAt: 1 }).limit(100).lean();
   res.json(events.map(item => publicEvent(item, user?.id)));
 });
 

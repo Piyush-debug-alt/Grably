@@ -681,6 +681,32 @@ test('Grably with MySQL and MongoDB', { timeout: 90000 }, async t => {
       await call('/admin/listings/' + listingId, 204, { cookie: admin, method: 'DELETE' });
       await call('/listings/' + listingId, 404);
     });
+
+    await t.test('public homepage data excludes connected demonstration fixtures', async () => {
+      const example = (await call('/listings', 201, { method: 'POST', cookie: donor.cookie,
+        body: photoForm(formFields({ name: prefix + ' demo fixture' })) })).data;
+      await Listing.updateOne({ _id: example.id }, { $set: { demo: true } });
+      const search = '/listings?q=' + encodeURIComponent(example.name);
+      assert.equal((await call(search, 200)).data.listings[0]?.id, example.id);
+      assert.deepEqual((await call(search + '&excludeDemo=1', 200)).data.listings, []);
+
+      const exampleEvent = (await call('/events', 201, { method: 'POST', cookie: organiser.cookie, body: {
+        name: prefix + ' demo event', description: 'Isolated event fixture', area: 'Sector 17',
+        startsAt: new Date(Date.now() + 3600000).toISOString(),
+        endsAt: new Date(Date.now() + 7200000).toISOString(), maxSeats: 5,
+      } })).data;
+      await Event.updateOne({ _id: exampleEvent.id }, { $set: { demo: true } });
+      assert.ok((await call('/events', 200)).data.some(item => item.id === exampleEvent.id));
+      assert.ok(!(await call('/events?excludeDemo=1', 200)).data.some(item => item.id === exampleEvent.id));
+
+      // This listing was collected earlier in the same isolated run.
+      await Listing.updateOne({ _id: lot.id }, { $set: { demo: true } });
+      const all = (await call('/impact', 200)).data;
+      const live = (await call('/impact?excludeDemo=1', 200)).data;
+      assert.equal(live.totalListings, all.totalListings - 2);
+      assert.equal(live.totalEvents, all.totalEvents - 1);
+      assert.equal(live.completedCollections, all.completedCollections - 1);
+    });
   } finally {
     for (const client of sockets) client.disconnect();
     if (redis?.isOpen) await redis.quit();

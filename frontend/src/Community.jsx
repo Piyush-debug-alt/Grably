@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { api, formatDate, localDate, receivers, roleNames, useClock, useResource } from './api';
+import { api, demoMode, formatDate, localDate, receivers, roleNames, useClock, useResource } from './api';
 import { ConfirmButton, useAuth } from './auth';
 import { Icon } from './Icons';
 
@@ -206,7 +206,7 @@ function Stats({ data }) {
 }
 
 export function Impact() {
-  const { data, error } = useResource('/impact');
+  const { data, error } = useResource(demoMode ? '/impact' : '/impact?excludeDemo=1');
   return <><h1>Food-sharing impact</h1>{data ? <Stats data={data} /> : <p role={error ? 'alert' : 'status'}>{error || 'Loading impact…'}</p>}</>;
 }
 

@@ -11,10 +11,6 @@ import { Home, Help, Footer, Team } from './Public';
 import { Icon } from './Icons';
 import './App.css';
 
-const homeLinks = [
-  ['top', 'Home'], ['how', 'How It Works'], ['food', 'Explore Food'],
-  ['upcoming', 'Events'], ['about', 'About'], ['team', 'Our Team'],
-];
 const titles = {
   '/marketplace': 'Marketplace', '/browse': 'Explore food', '/events': 'Events', '/login': 'Sign in',
   '/register': 'Sign up', '/profile': 'My profile', '/settings': 'Account settings', '/activity': 'My activity',
@@ -84,14 +80,20 @@ export default function App() {
   }, [location.key, loading]);
 
   useEffect(() => {
-    if (!accountPanel) return;
+    if (!accountPanel && !menu) return;
     function outside(event) {
       if (!event.target.closest('[data-account-panel]')) setAccountPanel('');
+      if (!event.target.closest('#main-navigation, #menu-toggle')) setMenu(false);
     }
     function escape(event) {
       if (event.key !== 'Escape') return;
-      setAccountPanel('');
-      document.querySelector('[data-account-panel="' + accountPanel + '"] > button')?.focus();
+      if (accountPanel) {
+        setAccountPanel('');
+        document.querySelector('[data-account-panel="' + accountPanel + '"] > button')?.focus();
+      } else {
+        setMenu(false);
+        document.getElementById('menu-toggle')?.focus();
+      }
     }
     document.addEventListener('pointerdown', outside);
     document.addEventListener('keydown', escape);
@@ -99,7 +101,7 @@ export default function App() {
       document.removeEventListener('pointerdown', outside);
       document.removeEventListener('keydown', escape);
     };
-  }, [accountPanel]);
+  }, [accountPanel, menu]);
 
   function toggleTheme(event) {
     const root = document.documentElement;
@@ -163,22 +165,20 @@ export default function App() {
   const navigation = <header className={user ? 'site-header marketplace-header' : 'site-header'}>
       <div className="shell header-inner">
         <Link to={user ? homePath : '/#top'} className="brand">Grably</Link>
-        <button id="menu-toggle" className="menu-toggle secondary" aria-expanded={menu} aria-controls="main-navigation" onClick={() => { setMenu(!menu); setAccountPanel(''); }}>{menu ? 'Close menu' : 'Menu'}</button>
-        <nav id="main-navigation" className={menu ? 'expanded' : ''} aria-label="Main navigation"
-          onKeyDown={event => {
-            if (event.key === 'Escape' && menu) {
-              setMenu(false);
-              document.getElementById('menu-toggle').focus();
-            }
-          }}>
+        <button id="menu-toggle" className="menu-toggle secondary" aria-expanded={menu} aria-controls="main-navigation" onClick={() => { setMenu(!menu); setAccountPanel(''); }}>Menu</button>
+        <nav id="main-navigation" className={menu ? 'expanded' : ''} aria-label="Main navigation">
           {user ? <>
             <Link to={homePath} aria-current={location.pathname === homePath && !location.hash ? 'page' : undefined}>{isAdmin ? 'Administration' : 'Home'}</Link>
             <NavLink to={user.role === 'ngo' ? '/browse?type=donation' : '/browse'}>Explore Food</NavLink>
             <NavLink to="/events" end>Events</NavLink>
             {!isAdmin && <NavLink to="/activity">My Activity</NavLink>}
             <Link to={teamLink} aria-current={location.pathname === '/marketplace' && location.hash === '#team' ? 'location' : undefined}>Our Team</Link>
-          </> : homeLinks.map(([section, label]) => <Link key={section} to={'/#' + section}
-            aria-current={activeSection === section ? 'location' : undefined}>{label}</Link>)}
+          </> : <>
+            <NavLink to="/browse">Explore Food</NavLink>
+            <NavLink to="/events">Events</NavLink>
+            <Link to="/#how" aria-current={activeSection === 'how' ? 'location' : undefined}>How It Works</Link>
+            <Link to="/#team" aria-current={activeSection === 'team' ? 'location' : undefined}>Our Team</Link>
+          </>}
         </nav>
         <div className="header-actions">
           {themeControl}
@@ -327,6 +327,7 @@ function AccountMenu({ user, logout, open, toggle, close }) {
       {owners.includes(user.role) && <NavLink to="/listings/manage"><Icon name="box" size={16} /> My Listings</NavLink>}
       {owners.includes(user.role) && <NavLink to="/incoming"><Icon name="inbox" size={16} /> Incoming Requests</NavLink>}
       {receivers.includes(user.role) && <NavLink to="/requests"><Icon name="clock" size={16} /> My Requests</NavLink>}
+      {receivers.includes(user.role) && <NavLink to="/messages"><Icon name="chat" size={16} /> Messages</NavLink>}
       {user.role !== 'admin' && <NavLink to="/saved"><Icon name="heart" size={16} /> Saved Food</NavLink>}
       {user.role !== 'admin' && <NavLink to={user.role === 'organiser' ? '/events/mine' : '/events/joined'}><Icon name="calendar" size={16} /> My Events</NavLink>}
       <hr /><Link to="/help"><Icon name="help" size={16} /> Help</Link>

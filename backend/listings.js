@@ -171,6 +171,7 @@ async function rememberExpiry(item) {
 
 router.get('/', async (req, res) => {
   const filters = { status: 'available', expiresAt: { $gt: new Date() } };
+  if (req.query.excludeDemo === '1') filters.demo = { $ne: true };
   const orders = await sql('SELECT listing_id FROM orders');
   if (orders.length) filters._id = { $nin: orders.map(order => order.listing_id) };
   if (req.query.category) {
