@@ -1,7 +1,7 @@
 import { Icon } from '../Icons';
 
 // Text for the live countdown. `now` comes from the existing useClock() hook.
-export function expiryLabel(expiresAt, now) {
+function expiryLabel(expiresAt, now) {
   const ms = Date.parse(expiresAt) - now;
   if (!Number.isFinite(ms)) return '';
   if (ms <= 0) return 'Expired';

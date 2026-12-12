@@ -1,12 +1,9 @@
 import { useCallback, useEffect, useState } from 'react';
 import { demoApi } from './demo';
-import { CATEGORIES, UNITS } from './constants/listingOptions';
 
 // Demo data is available only when explicitly enabled on the Vite dev server.
 export const demoMode = import.meta.env.DEV && import.meta.env.VITE_GRABLY_MODE === 'demo';
 
-export const categories = CATEGORIES.map(item => item.value);
-export const units = UNITS.map(item => item.value);
 export const roleNames = { donor: 'Donor / Seller', receiver: 'Receiver / Buyer', ngo: 'NGO', organiser: 'Event organiser', admin: 'Administrator' };
 export const owners = ['donor', 'receiver', 'organiser'];
 export const receivers = ['donor', 'receiver', 'ngo', 'organiser'];

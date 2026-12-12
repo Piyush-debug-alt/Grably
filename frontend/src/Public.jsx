@@ -1,10 +1,12 @@
-import { useEffect, useState } from 'react';
+import { useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { useClock, useResource, formatDate, foodQuantity, demoMode } from './api';
 import { ListingCard } from './Listings';
 import { Icon } from './Icons';
 import { SearchBar } from './components/SearchBar';
 import { CategoryStrip } from './components/CategoryStrip';
+import { BrandMark } from './components/BrandMark';
+import { WhyArt } from './components/WhyArt';
 
 const steps = [
   ['Find food', [
@@ -19,11 +21,12 @@ const steps = [
   ]],
 ];
 const faqs = [
-  ['Which accounts can publish food?', 'Donors, receivers and event organisers can donate or sell. NGO accounts can request donations and paid food for collection.'],
-  ['How do I pay for a sale?', 'The publisher lists the price in INR. Agree on payment and collection directly with the publisher.'],
-  ['When should I allow camera and location access?', 'Allow camera and location access when you capture a listing photo. Browsing works without either permission. To use Nearby, allow your browser to share your current location.'],
-  ['What happens when a listing expires?', 'It leaves public discovery. New requests, pickup access for receivers and collection confirmation are blocked after expiry.'],
-  ['How do I report a listing?', 'Sign in and choose Report listing on the food detail page. Select the reason so an administrator can review it.'],
+  ['Which accounts can publish food?', 'Households, restaurants and event organisers can donate or sell. NGO accounts can request donations and food for sale. Animal shelter donations are free and can be requested only by NGO accounts registered as animal shelters.'],
+  ['How do I pay for a sale?', 'Grably does not process payments or delivery. The price is shown in INR. After the publisher approves your request, agree on payment and collection directly with them.'],
+  ['Why does Grably need my camera and location?', 'The publishing form uses your live camera and supplied location. The server validates and strips metadata from the JPEG, records its receipt time and hashes the supplied coordinates. Browsing works without either permission.'],
+  ['What happens when a listing expires?', 'It disappears from public discovery. New requests, requester pickup access and collection confirmation are blocked after expiry.'],
+  ['Who can see the pickup address?', 'The public sees the approximate area. The exact address is available to the publisher and to the requester while their approval is active.'],
+  ['How do I report a listing?', 'Sign in and choose Report listing on the food detail page. Pick a reason so an administrator can review it.'],
 ];
 
 function sectionStatus(resource, empty) {
@@ -73,7 +76,7 @@ function WhyGrably() {
         <img src={'/categories/' + art + '.svg'} alt="" width="56" height="56" loading="lazy" />
         <div><h3>{title}</h3><p>{text}</p></div>
       </article>)}
-      <img className="why-center" src="/illustrations/why.svg" alt="" aria-hidden="true" loading="lazy" />
+      <div className="why-center"><WhyArt /></div>
     </div>
   </HomeSection>;
 }
@@ -89,7 +92,7 @@ export function Home({ setNearby }) {
         observer.unobserve(entry.target);
       }
     }, { rootMargin: '0px 0px -28px' });
-    for (const section of document.querySelectorAll('#how, #food, #upcoming, #community-impact')) observer.observe(section);
+    for (const section of document.querySelectorAll('.home-section')) observer.observe(section);
     return () => observer.disconnect();
   }, []);
   const filter = demoMode ? '' : '?excludeDemo=1';
@@ -178,8 +181,13 @@ function About() {
 
 function Faq() {
   return <HomeSection id="faq">
-      <h2>Frequently asked questions</h2>
-      {faqs.map(([question, answer]) => <details key={question}><summary>{question}</summary><p>{answer}</p></details>)}
+    <h2>Frequently asked questions</h2>
+    <div className="faq-list">
+      {faqs.map(([question, answer]) => <details key={question} className="faq-item">
+        <summary>{question}<span className="faq-icon" aria-hidden="true" /></summary>
+        <p>{answer}</p>
+      </details>)}
+    </div>
   </HomeSection>;
 }
 
@@ -191,26 +199,21 @@ export function Help() {
 }
 
 const teamMembers = [
-  { initials: 'JK', name: 'Jasanpreet Kaur', role: 'Listings and Data Layer',
-    work: 'Camera capture, listing APIs, MongoDB schemas, expiry management and geospatial search.' },
-  { initials: 'MJ', name: 'Manav Jain', role: 'Backend and Security',
-    work: 'Authentication, role-based access, the SQL database, request approval and DevOps.' },
-  { initials: 'PM', name: 'Piyush Mehta', role: 'Frontend and Real-Time Communication',
-    work: 'React frontend, maps, Socket.io chat, events and the impact dashboard.' },
+  { name: 'Jasanpreet Kaur', role: 'Listings & Data', work: 'Food publishing, camera capture, MongoDB and expiry management.' },
+  { name: 'Manav Jain', role: 'Backend & Security', work: 'Authentication, SQL database, request approvals and deployment.' },
+  { name: 'Piyush Mehta', role: 'Frontend & Real-Time', work: 'Website interface, maps, chat, events and impact dashboard.' },
 ];
 
 export function Team() {
   return <section id="team" className="home-section team-section" aria-labelledby="team-heading"><div className="shell">
     <h2 id="team-heading" tabIndex={-1}>Our Team</h2>
-    <p className="muted">Meet the three students who built Grably at Chitkara University.</p>
+    <p className="muted">Grably was built by three students at Chitkara University as part of their Back End Engineering-II project.</p>
     <div className="team-members">
       {teamMembers.map(member => <article key={member.name}>
-        <span className="team-avatar" aria-hidden="true">{member.initials}</span>
-        <div>
-          <h3>{member.name}</h3>
-          <p className="team-role">{member.role}</p>
-          <p className="muted">{member.work}</p>
-        </div>
+        <h3>{member.name}</h3>
+        <p className="team-role">{member.role}</p>
+        <hr />
+        <p>{member.work}</p>
       </article>)}
     </div>
   </div></section>;
@@ -227,7 +230,7 @@ export function Footer({ homePath, teamLink }) {
   return <footer className="site-footer"><div className="shell">
     <div className="footer-main">
       <div className="footer-brand">
-        <Link to={homePath} className="brand">Grably</Link>
+        <Link to={homePath} className="brand"><BrandMark />Grably</Link>
         <p>Find, donate or sell surplus meals and groceries for local pickup.</p>
       </div>
       <nav className="footer-links" aria-label="Footer">

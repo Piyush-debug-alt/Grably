@@ -3,10 +3,10 @@ import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-do
 import { api, formatDate, foodQuantity, owners, position, receivers, roleNames, useClock, useResource, demoMode } from './api';
 import { demoAccounts, resetDemo } from './demo';
 import { demoAreaLocations } from './demoData';
-import { CATEGORIES, LISTING_TYPES } from './constants/listingOptions';
 import { ConfirmButton, SaveButton, useAuth } from './auth';
 import { FoodSearch, ListingCard, ListingViews, ResultsMap } from './Listings';
-import { CategoryIcon, Icon } from './Icons';
+import { Icon } from './Icons';
+import { CategoryStrip } from './components/CategoryStrip';
 
 export function Profile() {
   const { setUser } = useAuth();
@@ -191,11 +191,6 @@ export function Saved() {
   </section>;
 }
 
-const marketCategories = [
-  ...CATEGORIES.map(({ value, label }) => [label, 'category', value]),
-  ...LISTING_TYPES.map(({ value, label }) => [label, 'type', value]),
-];
-
 function takeListings(resource, used, now, limit) {
   const rows = [];
   for (const item of resource.data?.listings || []) {
@@ -305,12 +300,7 @@ export function Marketplace({ area, setArea, nearby, setNearby }) {
     {isNgo && <p className="muted market-role-note">Track your collections in <Link to="/requests">My Requests</Link>.
       {demoMode && <> <Link to="/settings#demo-accounts">Switch demo account</Link></>}
     </p>}
-    <nav className="market-categories" aria-label="Food categories">
-      {marketCategories.map(([label, key, value]) => <Link key={label} to={explore({ [key]: value })}>
-        <CategoryIcon name={value} />{label}
-      </Link>)}
-    </nav>
-    <Link className="button secondary" to={explore({ audience: 'animal_shelters' })}>Animal shelter donations</Link>
+    <CategoryStrip explore={explore()} />
     {loading ? <p role="status">Loading food listings…</p> : <>
       <MarketShelf title={area ? 'Available in ' + area : 'Available near you'} listings={local} now={now} nearby={nearby} to={explore()} />
       {isNgo && <MarketShelf title="Free food donations" listings={free} now={now} nearby={nearby} to={explore({ type: 'donation' })} />}
@@ -424,7 +414,7 @@ export function Activity({ notifications }) {
   const { user } = useAuth();
   const organiser = user.role === 'organiser';
   return <>
-    <header className="activity-intro"><h1>My activity</h1><p>{user.name} <span className="muted">· {roleNames[user.role]}</span></p>
+    <header className="activity-intro"><div><h1>My activity</h1><p>{user.name} <span className="muted">· {roleNames[user.role]}</span></p></div>
       {owners.includes(user.role) && <div className="actions"><Link className="button" to="/listings/new?type=sale">Sell food</Link><Link className="button secondary" to="/listings/new?type=donation">Donate food</Link></div>}
     </header>
     {user.role === 'admin' ? <p>Review reports, listings, events and users in <Link to="/admin">Administration</Link>.</p> : <>

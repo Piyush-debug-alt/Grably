@@ -37,8 +37,9 @@ export function Events({ mine = false, joined = false }) {
   }
 
   return <>
-    <div className="heading">
-      <h1>{mine ? 'My events' : joined ? 'My joined events' : 'Community events'}</h1>
+    <h1>{mine ? 'My events' : joined ? 'My joined events' : 'Community events'}</h1>
+    {(!mine && !joined || user && receivers.includes(user.role)) && <div className="event-toolbar">
+      {!mine && !joined && <label className="event-search">Search events<input value={search} onChange={event => setSearch(event.target.value)} placeholder="Event, organiser or area" maxLength="100" /></label>}
       {receivers.includes(user?.role) && <div className="flex flex-wrap gap-3">
         {joined ? <Link className="button secondary" to="/events">Browse events</Link>
           : <Link className="button secondary" to="/events/joined">My joined events</Link>}
@@ -47,14 +48,13 @@ export function Events({ mine = false, joined = false }) {
           <Link className="button" to="/events/new">Create event</Link>
         </>}
       </div>}
-    </div>
-    {!mine && !joined && <label className="event-search">Search events<input value={search} onChange={event => setSearch(event.target.value)} placeholder="Event, organiser or area" maxLength="100" /></label>}
+    </div>}
     {(error || failure) && <p className="notice error" role="alert">{error || failure}</p>}
     {!data && !error && <p role="status">Loading events…</p>}
     {data?.length === 0 && <p className="panel">{mine ? <>You haven’t organised any events. <Link to="/events/new">Create your first event</Link></>
       : joined ? <>You haven’t joined any events. <Link to="/events">Browse upcoming events</Link></> : 'No upcoming events.'}</p>}
     {data?.length > 0 && matches.length === 0 && <p className="panel">No events match your search.</p>}
-    {matches && <div className="cards">
+    {matches && <div className="cards event-grid">
       {matches.map(item => <article className="panel event-card" key={item.id}>
         <h2><Link to={'/events/' + item.id}>{item.name}</Link></h2>
         <p className="event-date with-icon"><Icon name="calendar" size={16} /> {item.area} · {formatDate(item.startsAt)}</p>

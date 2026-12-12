@@ -14,13 +14,16 @@ export function publicPoint(listing) {
   return Number.isFinite(lng) && Number.isFinite(lat) && Math.abs(lng) <= 180 && Math.abs(lat) <= 90 ? [lat, lng] : null;
 }
 
-export function ListingPhoto({ listing, className, lazy = false }) {
+export function ListingPhoto({ listing, className, lazy = false, onError }) {
   const [failed, setFailed] = useState(false);
   if (failed || !listing.imageUrl || listing.mediaHidden) {
     // Neutral fallback: never a stock or AI image.
     return <div className={(className || '') + ' photo-fallback'} role="img" aria-label="No photograph available"><Icon name="box" size={32} /></div>;
   }
-  return <img className={className} src={listing.imageUrl} alt={listing.name} loading={lazy ? 'lazy' : undefined} onError={() => setFailed(true)} />;
+  return <img className={className} src={listing.imageUrl} alt={listing.name} loading={lazy ? 'lazy' : undefined} onError={() => {
+    setFailed(true);
+    onError?.();
+  }} />;
 }
 
 const unavailable = { reserved: 'Reserved', collected: 'Collected', expired: 'Expired', withdrawn: 'Withdrawn' };

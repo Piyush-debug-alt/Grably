@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
-import { api, categories, units, owners, receivers, localDate, formatDate, money, foodQuantity, position, useResource, useClock, demoMode } from './api';
+import { api, owners, receivers, localDate, formatDate, money, foodQuantity, position, useResource, useClock, demoMode } from './api';
 import { demoAreaLocations } from './demoData';
 import { ConfirmButton, SaveButton, useAuth } from './auth';
 import { CategoryIcon, Icon } from './Icons';
@@ -516,6 +516,8 @@ function ListingPage({ id }) {
   const [failure, setFailure] = useState('');
   const [busy, setBusy] = useState(false);
   const [share, setShare] = useState('');
+  const photoDialog = useRef(null);
+  const [failedPhoto, setFailedPhoto] = useState(null);
   const url = '/listings/' + id;
   useEffect(() => {
     if (!publicListing || (!demoMode && publicListing.demo)) return;
@@ -579,10 +581,11 @@ function ListingPage({ id }) {
       <div className="actions">{actions}</div></div></section>;
   }
   const foodDetails = [
-    ['Diet', listing.diet === 'unspecified' ? '' : listing.diet], ['Ingredients', listing.ingredients],
+    ['Diet', listing.diet === 'unspecified' ? '' : listing.diet], ['Ingredients', !shelterDonation && listing.ingredients],
     ['Allergens', listing.allergens], ['Storage', listing.storage], ['Prepared at', listing.preparedAt && formatDate(listing.preparedAt)],
-    ['Food condition', listing.foodCondition], ['Intended animals', listing.intendedAnimals],
   ].filter(([, value]) => value);
+  // Shelter facts sit beside the request button, just before the suitability acknowledgement.
+  const shelterFacts = shelterDonation ? [['Ingredients', listing.ingredients], ['Food condition', listing.foodCondition], ['Intended animals', listing.intendedAnimals]].filter(([, value]) => value) : [];
   const pickupMap = <section className={'listing-location' + (largeMap ? ' large-map' : '')}>
     <div className="heading"><div><h2>Approximate pickup location</h2><p className="muted">{listing.area}</p></div>
       {publicPoint(listing) && <Link className="button secondary" replace state={location.state} to={largeMap ? url : url + '?view=map'}>
@@ -594,48 +597,57 @@ function ListingPage({ id }) {
   </section>;
   if (largeMap) return <section className="listing-page"><h1>{listing.name}</h1>{pickupMap}</section>;
   const similar = related.data?.listings.filter(item => item.id !== id && Date.parse(item.expiresAt) > now).slice(0, 3);
+  const hasPhoto = listing.imageUrl && !listing.mediaHidden && failedPhoto !== listing.imageUrl;
   return <section className="listing-page">{back}
-    <div className="listing-layout">
-      <header className="listing-title"><p className="listing-kind">{[listing.category, shelterDonation ? 'Animal shelter donation' : listing.type === 'sale' ? 'Surplus sale' : 'Donation'].join(' / ')}</p>
+    <div className="listing-top">
+      <div className="listing-photo-col">
+        {hasPhoto ? <button type="button" className="photo-zoom" onClick={() => photoDialog.current?.showModal()} aria-label="Enlarge photograph">
+          <ListingPhoto key={listing.imageUrl} listing={listing} className="listing-feature-photo" onError={() => setFailedPhoto(listing.imageUrl)} />
+          <span className="photo-zoom-hint"><Icon name="search" size={14} /> Enlarge</span>
+        </button> : <ListingPhoto listing={failedPhoto === listing.imageUrl ? { ...listing, imageUrl: null } : listing} className="listing-feature-photo" />}
+      </div>
+      <div className="listing-summary">
+        <p className="listing-kind">{[listing.category, shelterDonation ? 'Animal shelter donation' : listing.type === 'sale' ? 'Surplus sale' : 'Donation'].join(' / ')}</p>
         <h1>{listing.name}</h1>
-      </header>
-      <aside className="listing-purchase" aria-label="Request and pickup">
-        <p className="listing-offer detail-offer"><strong>{listing.type === 'sale' ? money(listing.price) + ' total' : 'Free donation'}</strong></p>
-        {listing.quantity != null && <p className="muted">Whole listing · {foodQuantity(listing.quantity, listing.unit)}</p>}
+        {listing.ownerName && <p className="listing-publisher"><Icon name="user" size={16} /> {listing.type === 'sale' ? 'Sold by' : 'Donated by'} {listing.ownerName}{listing.donorKind && ' · ' + listing.donorKind}</p>}
+        <p className="detail-offer"><strong className={listing.type === 'sale' ? '' : 'free'}>{listing.type === 'sale' ? money(listing.price) + ' total' : 'Free donation'}</strong>
+          {listing.quantity != null && <span>Whole listing · {foodQuantity(listing.quantity, listing.unit)}</span>}</p>
         <Expiry date={listing.expiresAt} now={now} />
+        {listing.area && <p className="listing-area"><Icon name="location" size={16} /> {listing.area}</p>}
+        {listing.pickupWindow && <p className="listing-area"><Icon name="clock" size={16} /> Pickup window: {listing.pickupWindow}</p>}
         {!available && <p className="muted">This listing is no longer available to request.</p>}
         {request && <p className="listing-request-state" role="status">Request status: {request.status} <span className="record-reference">Request #{request.id}</span></p>}
+        {shelterFacts.length > 0 && <dl className="shelter-facts">{shelterFacts.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>}
+        {shelterDonation && <p className="notice">The shelter must assess the ingredients and condition before requesting. The intended animal information comes from the donor.</p>}
         {failure && <p className="notice error" role="alert">{failure}</p>}
         <div className="actions listing-cta">{actions}{available && !owner && <SaveButton id={id} name={listing.name} />}</div>
-        <dl className="listing-pickup">
-          {listing.area && <div><dt><Icon name="location" size={16} /> Approximate pickup area</dt><dd>{listing.area}</dd></div>}
-          {listing.pickupWindow && <div><dt><Icon name="clock" size={16} /> Pickup window</dt><dd>{listing.pickupWindow}</dd></div>}
-          {listing.ownerName && <div><dt><Icon name="user" size={16} /> {listing.type === 'sale' ? 'Sold by' : 'Donated by'}</dt><dd>{listing.ownerName}{listing.donorKind && ' · ' + listing.donorKind}</dd></div>}
-        </dl>
-
-      </aside>
-      <div className="listing-story">
-        <ListingPhoto key={listing.imageUrl} listing={listing} className="listing-feature-photo" />
-        {shelterDonation && <p className="notice">The shelter must assess the ingredients and condition before requesting. The intended animal information comes from the donor.</p>}
-        {listing.description && <section><h2>About this listing</h2><p>{listing.description}</p></section>}
-        {foodDetails.length > 0 && <section><h2>Food information</h2><dl>{foodDetails.map(([label, value]) =>
-          <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl></section>}
-        {pickupMap}
-        <section><h2>Food safety and listing actions</h2>
-          <p><Link to="/help#safety">Food safety guidance</Link></p>
-          <div className="actions">
-          {listing.status !== 'withdrawn' && (user ? !owner && <ReportListing id={id} /> : <Link to="/login" state={{ from: url }}>Sign in to report</Link>)}
-          <p className="record-reference listing-id">Listing ID: {id}</p>
-          {available && <button type="button" className="secondary" onClick={async () => {
-            const link = window.location.origin + url;
-            try { await navigator.clipboard.writeText(link); setShare('copied'); }
-            catch { setShare(link); }
-          }}>Copy public link</button>}
-          </div>
-          {share === 'copied' && <p role="status">Listing link copied.</p>}
-          {share.startsWith('http') && <label>Public link<input readOnly value={share} onFocus={event => event.target.select()} /></label>}
-        </section>
       </div>
+    </div>
+    {hasPhoto && <dialog className="photo-dialog" ref={photoDialog} aria-label="Listing photograph" onClick={event => {
+      if (event.target === event.currentTarget) photoDialog.current.close();
+    }}>
+      <img src={listing.imageUrl} alt={listing.name} loading="lazy" />
+      <form method="dialog"><button className="secondary">Close photo</button></form>
+    </dialog>}
+    <div className="listing-body">
+      {listing.description && <section><h2>About this listing</h2><p>{listing.description}</p></section>}
+      {foodDetails.length > 0 && <section><h2>Food information</h2><dl>{foodDetails.map(([label, value]) =>
+        <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl></section>}
+      {pickupMap}
+      <section><h2>Food safety and listing actions</h2>
+        <p><Link to="/help#safety">Food safety guidance</Link></p>
+        <div className="actions">
+        {listing.status !== 'withdrawn' && (user ? !owner && <ReportListing id={id} /> : <Link to="/login" state={{ from: url }}>Sign in to report</Link>)}
+        {available && <button type="button" className="secondary" onClick={async () => {
+          const link = window.location.origin + url;
+          try { await navigator.clipboard.writeText(link); setShare('copied'); }
+          catch { setShare(link); }
+        }}>Copy public link</button>}
+        </div>
+        {share === 'copied' && <p role="status">Listing link copied.</p>}
+        {share.startsWith('http') && <label>Public link<input readOnly value={share} onFocus={event => event.target.select()} /></label>}
+        <p className="record-reference listing-id">Listing ID: {id}</p>
+      </section>
     </div>
     {similar?.length > 0 && <section className="similar-listings"><h2>Similar listings</h2><div className="cards">
       {similar.map(item => <ListingCard key={item.id} listing={item} now={now} />)}
@@ -764,10 +776,10 @@ const listingSteps = ['Food details', 'Photo & availability', 'Pickup', 'Review 
 
 function ListingEditor({ listing, initialPickup, eventId, initialType = 'donation' }) {
   const [step, setStep] = useState(0);
-  const [type, setType] = useState(listing?.type || initialType);
+  const type = listing?.type || initialType;
   const [audience, setAudience] = useState(listing?.audience || 'people');
   const shelterDonation = audience === 'animal_shelters';
-  const [category, setCategory] = useState(listing?.category || categories[0]);
+  const [category, setCategory] = useState(listing?.category || CATEGORIES[0].value);
   const [unit, setUnit] = useState(listing?.unit || 'servings');
   const legacyCount = listing?.unit === unit && !Number.isInteger(listing.quantity);
   const wholeQuantity = countUnits.includes(unit) && !legacyCount;
@@ -902,7 +914,7 @@ function ListingEditor({ listing, initialPickup, eventId, initialType = 'donatio
       {eventId ? 'My Events' : 'My Listings'}
     </Link>
     <h1>{title}</h1>
-    {!listing && !eventId && type === 'donation' && step === 0 && <div className="quick-filters" role="group" aria-label="Donation audience">
+    {!listing && !eventId && type === 'donation' && step === 0 && <div className="segmented" role="group" aria-label="Donation audience">
       <button type="button" className="secondary" aria-pressed={!shelterDonation} onClick={() => setAudience('people')}>Donate to People</button>
       <button type="button" className="secondary" aria-pressed={shelterDonation} onClick={() => setAudience('animal_shelters')}>Donate to Animal Shelters</button>
     </div>}
@@ -916,18 +928,18 @@ function ListingEditor({ listing, initialPickup, eventId, initialType = 'donatio
       <h2 ref={heading} tabIndex={-1}>{listingSteps[step]}</h2>
       <div className="fields editor-step" data-step="0" hidden={step !== 0}>
         <div className="fields two">
-          <label>Food name <small className="req">Required</small><input name="name" maxLength="100" placeholder="E.g. Wholewheat bread" defaultValue={listing?.name} required /></label>
+          <label><span>Food name <small className="req">Required</small></span><input name="name" maxLength="100" placeholder="E.g. Wholewheat bread" defaultValue={listing?.name} required /></label>
           <label>Category<select name="category" value={category} onChange={event => setCategory(event.target.value)}>{CATEGORIES.map(item => <option key={item.value} value={item.value}>{item.label}</option>)}</select></label>
         </div>
-        <label>Description <small className="muted">Optional</small><textarea name="description" rows="3" maxLength="1000" placeholder="Anything people should know about the food" defaultValue={listing?.description} /></label>
         <p className="muted">Descriptions, pickup areas and photographs are public. Keep addresses and personal information out of them.</p>
-        <div className="fields two">
-          <label>Listing type<select name="type" value={type} onChange={event => setType(event.target.value)}>
-            <option value="donation">Donation</option>{!shelterDonation && !eventId && !listing?.eventId && <option value="sale">Sale</option>}</select></label>
-          <label hidden={type !== 'sale'}>Total price (INR)<input name="price" type="number" min="0.01" max="100000" step="0.01"
+        <div className="fields">
+          <input type="hidden" name="type" value={type} />
+          <label hidden={type !== 'sale'}><span>Total price (INR) <small className="req">Required</small></span><input name="price" type="number" min="0.01" max="100000" step="0.01"
             defaultValue={listing?.price} required={type === 'sale'} disabled={type !== 'sale'} /></label>
-          <label>Quantity <small className="req">Required</small><input name="quantity" type="number" min={wholeQuantity ? '1' : '0.01'} max="100000" step={wholeQuantity ? '1' : '0.01'} defaultValue={listing?.quantity} required /></label>
-          <label>Unit<select name="unit" value={unit} onChange={event => setUnit(event.target.value)}>{UNITS.map(unit => <option key={unit.value} value={unit.value}>{unit.label}</option>)}</select></label>
+          <div className="qty-row">
+            <label><span>Quantity <small className="req">Required</small></span><input name="quantity" type="number" min={wholeQuantity ? '1' : '0.01'} max="100000" step={wholeQuantity ? '1' : '0.01'} defaultValue={listing?.quantity} required /></label>
+            <label>Unit<select name="unit" value={unit} onChange={event => setUnit(event.target.value)}>{UNITS.map(unit => <option key={unit.value} value={unit.value}>{unit.label}</option>)}</select></label>
+          </div>
         </div>
         {shelterDonation && <div className="fields">
           <label>Ingredients or product label<textarea name="ingredients" maxLength="400" defaultValue={listing?.ingredients} required /></label>
@@ -936,17 +948,18 @@ function ListingEditor({ listing, initialPickup, eventId, initialType = 'donatio
           <label className="check-label"><input type="checkbox" name="shelterFoodConfirmed" value="yes" required />
             I confirm this food is unexpired and shows no signs of spoilage.</label>
         </div>}
-        <details open={!!(listing?.allergens || listing?.ingredients || (listing?.diet && listing.diet !== 'unspecified')) || undefined}>
-          <summary>Diet, ingredients and allergens</summary>
+        <details className="optional-group" open={!!(listing?.description || listing?.allergens || listing?.ingredients || (listing?.diet && listing.diet !== 'unspecified')) || undefined}>
+          <summary>Optional details <small className="muted">description, diet, allergens</small></summary>
           <div className="fields">
+            <label><span>Description <small className="muted">Optional</small></span><textarea name="description" rows="3" maxLength="1000" placeholder="Anything people should know about the food" defaultValue={listing?.description} /></label>
             <div className="fields two">
-              <label>Diet <small className="muted">Optional</small><select name="diet" defaultValue={listing?.diet || 'unspecified'}>
+              <label><span>Diet <small className="muted">Optional</small></span><select name="diet" defaultValue={listing?.diet || 'unspecified'}>
                 <option value="unspecified">Unspecified</option><option value="vegetarian">Vegetarian</option>
                 <option value="vegan">Vegan</option><option value="non-vegetarian">Non-vegetarian</option>
               </select></label>
-              <label>Known allergens <small className="muted">Optional</small><input name="allergens" maxLength="250" defaultValue={listing?.allergens} /></label>
+              <label><span>Known allergens <small className="muted">Optional</small></span><input name="allergens" maxLength="250" defaultValue={listing?.allergens} /></label>
             </div>
-            {!shelterDonation && <label>Ingredients <small className="muted">Optional</small><textarea name="ingredients" rows="2" maxLength="400" defaultValue={listing?.ingredients} /></label>}
+            {!shelterDonation && <label><span>Ingredients <small className="muted">Optional</small></span><textarea name="ingredients" rows="2" maxLength="400" defaultValue={listing?.ingredients} /></label>}
           </div>
         </details>
       </div>
@@ -958,12 +971,12 @@ function ListingEditor({ listing, initialPickup, eventId, initialType = 'donatio
           {!locating && !capturePoint && <button type="button" className="secondary" onClick={locateCapture}>Retry capture location</button>}
         </div>}
         <div className="fields two">
-          <label>Expires at <small className="req">Required</small><input name="expiresAt" type="datetime-local" defaultValue={localDate(listing?.expiresAt)} required /></label>
+          <label><span>Expires at <small className="req">Required</small></span><input name="expiresAt" type="datetime-local" defaultValue={localDate(listing?.expiresAt)} required /></label>
           <label hidden={category !== 'Cooked food'}>Prepared at <small className="muted">Optional</small>
             <input name="preparedAt" type="datetime-local" defaultValue={localDate(listing?.preparedAt)} disabled={category !== 'Cooked food'} />
           </label>
         </div>
-        <label>Storage instructions <small className="muted">Optional</small><input name="storage" maxLength="250" defaultValue={listing?.storage} /></label>
+        <label><span>Storage instructions <small className="muted">Optional</small></span><input name="storage" maxLength="250" defaultValue={listing?.storage} /></label>
         <Link to="/help#safety" target="_blank" rel="noreferrer">Food safety guidance</Link>
       </div>
       <div className="fields editor-step" data-step="2" hidden={step !== 2}>
@@ -981,9 +994,9 @@ function ListingEditor({ listing, initialPickup, eventId, initialType = 'donatio
         </>}
         {step === 2 && <div><p className="muted">Public map preview · approximate location</p><ListingMap listings={mapItem} single /></div>}
         {demoMode ? <p className="muted">Demo pickups use a fictional address shown only in the approved request.</p> :
-          <label>Confirm private pickup address <small className="req">Required</small><input name="pickupAddress" maxLength="250" defaultValue={listing?.pickupAddress}
+          <label><span>Confirm private pickup address <small className="req">Required</small></span><input name="pickupAddress" maxLength="250" defaultValue={listing?.pickupAddress}
             placeholder="Building, street and collection instructions" required /><small className="muted">Shared with the approved receiver only.</small></label>}
-        <label>Preferred pickup window <small className="muted">Optional</small><input name="pickupWindow" maxLength="120" placeholder="E.g. 5–7 pm today" defaultValue={listing?.pickupWindow} /></label>
+        <label><span>Preferred pickup window <small className="muted">Optional</small></span><input name="pickupWindow" maxLength="120" placeholder="E.g. 5–7 pm today" defaultValue={listing?.pickupWindow} /></label>
       </div>
       {step === 3 && review && <article className="editor-review" aria-label="Listing preview">
         {(photoUrl || listing?.imageUrl) && <img src={photoUrl || listing.imageUrl} alt={review.name} />}

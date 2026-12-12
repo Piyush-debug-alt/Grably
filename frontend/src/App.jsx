@@ -199,7 +199,7 @@ export default function App() {
         : <path d="M20.8 14.3A9 9 0 0 1 9.7 3.2a9 9 0 1 0 11.1 11.1Z" />}
     </svg>
   </button>;
-  const navigation = <header className={user ? 'site-header marketplace-header' : 'site-header'}>
+  const navigation = <header className={user ? 'site-header marketplace-header' : location.pathname === '/' ? 'site-header home-header' : 'site-header'}>
       <div className="shell header-inner">
         <Link to={user ? homePath : '/#top'} className="brand"><BrandMark />Grably</Link>
         <button id="menu-toggle" className="menu-toggle secondary" aria-expanded={menu} aria-controls="main-navigation" onClick={() => { setMenu(!menu); setAccountPanel(''); }}>Menu</button>
@@ -282,7 +282,7 @@ export default function App() {
           <Route path="/events/:id" element={<EventDetails />} />
           <Route path="/events/:id/edit" element={<Protected roles={['organiser']}><EventEditor key="edit" edit /></Protected>} />
           <Route path="/impact" element={<Impact />} />
-        <Route path="*" element={<section className="panel"><h1>Page not found</h1><p>This link may have moved or expired.</p>
+        <Route path="*" element={<section className="panel narrow"><h1>Page not found</h1><p>This link may have moved or expired.</p>
           <div className="actions"><Link className="button" to="/">Back to Home</Link><Link className="button secondary" to="/browse">Browse food</Link></div>
         </section>} />
         </Route>
