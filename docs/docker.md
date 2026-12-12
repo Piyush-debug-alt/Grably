@@ -1,10 +1,10 @@
 # Grably Docker and infrastructure verification
 
-The dependency findings below describe the original Docker checkpoint. See [GRABLY_FINAL_COMPLIANCE.md](GRABLY_FINAL_COMPLIANCE.md) for the patched dependency versions and final regression results.
+The dependency findings below describe the original Docker checkpoint. See [the compliance report](compliance.md) for the patched dependency versions and final regression results.
 
 ## Scope and checkpoint
 
-Verification used the current working tree at local checkpoint base `5c807fb`, plus the pending work. The pre-task tracked patch and untracked source snapshot are in `%TEMP%\grably-before-docker-2cdc2717`. The audit used Compose project `grablyverifyayg4nn`, database `grably_compose_test` and loopback port `15173`. The ordinary application and its existing database volumes were kept separate.
+Verification used the current working tree at local checkpoint base `5c807fb`, plus the pending work. The audit used Compose project `grablyverifyayg4nn`, database `grably_compose_test` and loopback port `15173`. The ordinary application and its existing database volumes were kept separate.
 
 After verification, the isolated project containers, four disposable volumes, locally tagged test images and temporary env file were removed. The ordinary local application still reported Redis connected.
 
@@ -34,7 +34,7 @@ Invoke-RestMethod http://127.0.0.1:15173/api/health
 docker compose -p grably-local --env-file backend/.env down
 ```
 
-The final command retains named volumes. In the development Compose configuration, demo commands use the same project and env file. See [DEMO.md](backend/DEMO.md) for exact local and Compose commands.
+The final command retains named volumes. In the development Compose configuration, demo commands use the same project and env file. See [DEMO.md](../backend/DEMO.md) for exact local and Compose commands.
 
 ## Verification
 
@@ -75,6 +75,6 @@ CI currently installs dependencies, runs the live-Redis backend tests, builds th
 
 ## Remaining limitations
 
-- npm's production-dependency scan reported critical findings in the MongoDB driver/Mongoose chain and high findings in React Router and the Socket.io client chain. The suggested Mongoose and React Router fixes are major version changes. Opening the hosted application to public traffic should follow dependency remediation and regression testing. [MongoDB driver advisory](https://github.com/advisories/GHSA-qmhq-mh7j-xr7c) · [React Router advisory](https://github.com/advisories/GHSA-wrjc-x8rr-h8h6) · [WebSocket client advisory](https://github.com/advisories/GHSA-37g9-w4hg-h9qr)
+- npm's production-dependency scan reported critical findings in the MongoDB driver/Mongoose chain and high findings in React Router and the Socket.io client chain. The suggested Mongoose and React Router fixes are major version changes. The later compliance pass applied and verified the patches. [MongoDB driver advisory](https://github.com/advisories/GHSA-qmhq-mh7j-xr7c) · [React Router advisory](https://github.com/advisories/GHSA-wrjc-x8rr-h8h6) · [WebSocket client advisory](https://github.com/advisories/GHSA-37g9-w4hg-h9qr)
 - Actual Render deployment, hosted MySQL, production HTTPS, and repeat Atlas or Cloudinary testing were outside the local verification. The media test used a safe JPEG fixture rather than physical camera hardware.
 - Redis recovery was verified after restarting the stack. The Redis client disables reconnect retries, so restart the backend after Redis is healthy if the backend still reports `unavailable`.

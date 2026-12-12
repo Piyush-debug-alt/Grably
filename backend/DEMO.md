@@ -41,7 +41,7 @@ The opt-in is passed to each command. Compose mode also checks the expected MySQ
 | Event Organiser | fakeuser4@example.com |
 | Animal Shelter NGO | fakeuser6@example.com |
 
-All five use the public local fixture password `GrablyDemo!5627Local`. Sign in with your separately provisioned local admin account for moderation. Browse fixtures on localhost and use **View synthetic demonstration totals** on the impact page.
+All five use the synthetic local password defined in [seed-demo.js](seed-demo.js). Sign in with your separately provisioned local admin account for moderation. Browse fixtures on localhost and use **View synthetic demonstration totals** on the impact page.
 
 Repeat **demo:on** to fill missing fixtures. Existing records keep their dates and changes. To refresh expired examples, stop other writers and run **demo:off** followed by **demo:on**. Cleanup checks ownership and refuses when demo users or records are linked to genuine activity. Older fixtures are registered only when the original synthetic identities and their seeded listing, event and request links can be confirmed.
 

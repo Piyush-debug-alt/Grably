@@ -28,6 +28,7 @@ React, Vite, React Router and Leaflet/OpenStreetMap form the browser application
 | `frontend/src`, `frontend/public` | React pages, components, styles and artwork |
 | `backend` | API, models, integrations, regression tests and demo seeder |
 | `database/schema.sql` | MySQL schema |
+| `docs/`, `docs/archive/` | Evaluation evidence, deployment guide and historical audit |
 | `docker-compose.yml`, `render.yaml`, `.github/workflows/check.yml` | Local containers, deployment configuration and CI |
 
 ## Quick start with Docker
@@ -129,11 +130,13 @@ Create the test MySQL user with privileges scoped to `grably_test`. The MongoDB 
 | Jasanpreet Kaur | Listings and data layer, camera uploads, MongoDB models, approximate location, expiry and impact aggregation |
 | Piyush Mehta | React application, protected routes, marketplace and maps, chat, events and impact UI |
 
-## Verification and deployment
+## Evaluation and verification
 
-Local acceptance covered the production build, ESLint, Docker Compose and 18 backend regression checks. The final acceptance smoke tests used Atlas and Cloudinary. Desktop camera workflows used emulated media. Physical webcam verification and public deployment are pending.
+Local evaluation is the current goal. Cloud deployment is deferred. A project maintainer manually verified physical camera capture and publishing. Automated desktop camera checks used emulated media.
 
-- [Acceptance and team handover](GRABLY_HANDOVER.md)
-- [Synopsis and course compliance](GRABLY_FINAL_COMPLIANCE.md)
-- [Docker verification](DOCKER_VERIFICATION.md)
-- [Deployment handover](DEPLOYMENT_HANDOVER.md)
+Local acceptance covered the production build, ESLint, Docker Compose and 18 backend regression checks. Targeted Atlas and Cloudinary checks also passed.
+
+- [Synopsis, course compliance and acceptance evidence](docs/compliance.md)
+- [Docker verification](docs/docker.md)
+- [Deployment guide](docs/deployment.md)
+- [Historical development audit](docs/archive/development-audit.md)

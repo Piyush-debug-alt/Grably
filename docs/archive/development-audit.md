@@ -1,5 +1,7 @@
 # Grably final audit
 
+> **Historical snapshot.** Findings and pending checks below describe the audited development checkpoint. See the [current compliance report](../compliance.md) for dispositions and final verification.
+
 ## Executive summary
 
 Grably is ready for a supervised **local** demonstration of the main food-sharing workflow. The backend regression suite passed against isolated MySQL, MongoDB and live Redis. The production frontend built successfully. Release readiness still depends on protecting the terms of pending requests, providing participants with a usable event venue, and verifying the Render deployment and HTTPS in a browser. The live camera preview works with a simulated camera. The server can verify the received JPEG, timestamp and hash the supplied capture coordinates, while independent proof of image provenance and location remains outside this implementation.
@@ -153,7 +155,7 @@ The connected desktop sweep checked page headings, theme activation, horizontal 
 - **Product detail** renders the image at a substantial desktop area, roughly 652 × 400 in the audit screenshot. The large black region is the simulated camera specimen. The photo HTTP path did respond, and the black pixels are not evidence of a missing file. Suitability is adjacent to Request food, while ingredients and condition are below the image, requiring the reader to move between the two. Brand/heading text remained readable in the inspected dark screenshot. No formal WCAG contrast scan or full keyboard/screen-reader audit was performed.
 - **Account and community** headings, workspace and empty states render. Chat and exact map are linked from relevant activity. UI has distinct feedback for empty data, an error state and a missing route. Empty marketplace suggestions are generic, and with a populated search a targeted reset would be clearer. Full navigation focus and every table-width breakpoint remain untested.
 
-Visual evidence in the audit temp directory includes [Homepage](<C:/Users/Piyush/AppData/Local/Temp/grably-final-audit-desktop/homepage.png>), [Marketplace](<C:/Users/Piyush/AppData/Local/Temp/grably-final-audit-desktop/marketplace.png>), [Publishing](<C:/Users/Piyush/AppData/Local/Temp/grably-final-audit-desktop/shelter-publishing.png>) and [Dark listing detail](<C:/Users/Piyush/AppData/Local/Temp/grably-final-audit-desktop/shelter-details-dark.png>).
+The audit captured local screenshots of the homepage, marketplace, shelter publishing and dark listing details. The original image files were kept outside the repository.
 
 **Images.** Ten committed SVG assets in `frontend/public/categories/` and `illustrations/` are authored vector markup with referenced drawings; no raster payloads embedded. Public.jsx and CategoryStrip.jsx reference the hero, help drawing and category art; App.jsx uses the auth SVG. FoodCard.jsx:17–24 uses actual API image URLs and a marked no-photo treatment. The demo seeder uses synthetic text examples and optional/no images; 12 removed demo WebPs have no active references. The supplied ZIP's outside-repository asset manifest documents SVG origin. Git history and real user upload folders were outside the active image audit. Deliberate user uploads cannot be certified as genuine from file contents alone.
 
