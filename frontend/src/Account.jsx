@@ -216,6 +216,7 @@ export function Marketplace({ area, setArea, nearby, setNearby }) {
   const [locationError, setLocationError] = useState('');
   const [locationOpen, setLocationOpen] = useState(false);
   const scope = new URLSearchParams();
+  if (!demoMode) scope.set('excludeDemo', '1');
   if (area) scope.set('area', area);
   if (nearby) {
     scope.set('lat', nearby.lat);
@@ -225,7 +226,7 @@ export function Marketplace({ area, setArea, nearby, setNearby }) {
   const donations = useResource('/listings?' + new URLSearchParams({ ...Object.fromEntries(scope), type: 'donation' }));
   const sales = useResource('/listings?' + new URLSearchParams({ ...Object.fromEntries(scope), type: 'sale' }));
   const expiring = useResource('/listings?' + new URLSearchParams({ ...Object.fromEntries(scope), expiresWithin: '24', sort: 'expiry' }));
-  const events = useResource('/events');
+  const events = useResource(demoMode ? '/events' : '/events?excludeDemo=1');
   const used = new Set();
   const local = area || nearby ? takeListings(available, used, now, 4) : [];
   const urgent = takeListings(expiring, used, now, 2);
@@ -247,7 +248,6 @@ export function Marketplace({ area, setArea, nearby, setNearby }) {
   function search(q) {
     const filters = {};
     if (q) filters.q = q;
-    if (isNgo) filters.type = 'donation';
     navigate(explore(filters));
   }
 
@@ -293,6 +293,7 @@ export function Marketplace({ area, setArea, nearby, setNearby }) {
           </div>
         </details>
         <FoodSearch onSearch={search} />
+        <Link className="button secondary market-filter-link" to={explore() + '#browse-filters'}><Icon name="filter" size={16} /> Filters</Link>
       </div>
     </section>
     {owners.includes(user.role) && <section className="market-surplus" aria-labelledby="market-surplus-heading">
@@ -311,13 +312,14 @@ export function Marketplace({ area, setArea, nearby, setNearby }) {
       </Link>)}
     </nav>
     {loading ? <p role="status">Loading food listings…</p> : <>
-      <MarketShelf title={area ? 'Available in ' + area : 'Available near you'} listings={local} now={now} to={explore()} />
-      {isNgo && <MarketShelf title="Free food donations" listings={free} now={now} to={explore({ type: 'donation' })} />}
-      <MarketShelf title="Recently added" listings={recent} now={now} to={explore({ sort: 'newest' })} />
-      <MarketShelf title="Expiring soon" listings={urgent} now={now} to={explore({ expiresWithin: '24', sort: 'expiry' })} />
-      {!isNgo && <MarketShelf title="Free food donations" listings={free} now={now} to={explore({ type: 'donation' })} />}
-      <MarketShelf title="Surplus for sale" listings={priced} now={now} to={explore({ type: 'sale' })} />
-      {!used.size && <p className="market-empty">{all.every(item => item.error) ? 'Food listings are temporarily unavailable.' : 'No listings match this area right now.'} <Link to="/browse">Browse all food</Link></p>}
+      <MarketShelf title={area ? 'Available in ' + area : 'Available near you'} listings={local} now={now} nearby={nearby} to={explore()} />
+      {isNgo && <MarketShelf title="Free food donations" listings={free} now={now} nearby={nearby} to={explore({ type: 'donation' })} />}
+      <MarketShelf title="Recently added" listings={recent} now={now} nearby={nearby} to={explore({ sort: 'newest' })} />
+      <MarketShelf title="Expiring soon" listings={urgent} now={now} nearby={nearby} to={explore({ expiresWithin: '24', sort: 'expiry' })} />
+      {!isNgo && <MarketShelf title="Free food donations" listings={free} now={now} nearby={nearby} to={explore({ type: 'donation' })} />}
+      <MarketShelf title="Surplus for sale" listings={priced} now={now} nearby={nearby} to={explore({ type: 'sale' })} />
+      {!used.size && <p className="market-empty">{all.every(item => item.error) ? 'Food listings are temporarily unavailable.' :
+        area || nearby ? 'No available food in this area right now.' : 'No food is listed for pickup right now.'} <Link to="/browse">Explore Food</Link></p>}
     </>}
     <section className="market-section">
       <div className="heading"><h2>Upcoming events</h2><Link to="/events">Explore events</Link></div>
@@ -332,11 +334,11 @@ export function Marketplace({ area, setArea, nearby, setNearby }) {
   </>;
 }
 
-function MarketShelf({ title, listings, now, to }) {
+function MarketShelf({ title, listings, now, to, nearby }) {
   if (!listings.length) return null;
   return <section className="market-section">
     <div className="heading"><h2>{title}</h2><Link className="with-icon" to={to} aria-label={'View all: ' + title}>View all <Icon name="arrowRight" size={16} /></Link></div>
-    <div className="cards">{listings.map(item => <ListingCard key={item.id} listing={item} now={now} />)}</div>
+    <div className="cards">{listings.map(item => <ListingCard key={item.id} listing={item} now={now} nearby={nearby} />)}</div>
   </section>;
 }
 

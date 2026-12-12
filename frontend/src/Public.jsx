@@ -6,12 +6,12 @@ import { CategoryIcon, Icon } from './Icons';
 
 const steps = [
   ['Find food', [
-    ['Browse nearby', 'Individuals and NGOs can browse free donations and food for sale around an approximate pickup area.'],
+    ['Browse nearby', 'Find donations and food for sale near you.'],
     ['Request and chat', 'Sign in to request a listing and speak with its publisher.'],
-    ['Pick up before expiry', 'After approval, open the private pickup details in chat or My Requests. Confirm collection after the handover.'],
+    ['Pick up before expiry', 'After approval, open private pickup details in chat or My Requests. Confirm collection at handover.'],
   ]],
   ['Share food', [
-    ['Capture and list', 'Take a live photo. Choose donation or sale, then set the quantity, expiry and private pickup details.'],
+    ['Capture and list', 'Take a live photo and enter quantity, expiry and pickup details.'],
     ['Review requests', 'Open Incoming Requests and approve one person to collect the listing.'],
     ['Confirm handover', 'Use chat to arrange the pickup and mark the food collected once it has changed hands.'],
   ]],
@@ -67,13 +67,15 @@ function HeroHeading() {
     window.matchMedia('(prefers-reduced-motion: reduce)').matches ? heroTitle.length : 1);
   useEffect(() => {
     if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-    let count = 1;
-    const timer = window.setInterval(() => {
-      count++;
+    const started = performance.now();
+    let frame;
+    function type(now) {
+      const count = Math.min(heroTitle.length, 1 + Math.floor((now - started) / 32));
       setLength(count);
-      if (count === heroTitle.length) window.clearInterval(timer);
-    }, 42);
-    return () => window.clearInterval(timer);
+      if (count < heroTitle.length) frame = requestAnimationFrame(type);
+    }
+    frame = requestAnimationFrame(type);
+    return () => cancelAnimationFrame(frame);
   }, []);
 
   return <h1 aria-label={heroTitle}>
@@ -128,7 +130,6 @@ export function Home() {
       </div>
       <PickupPreview />
     </div></section>
-    <HowItWorks />
     <HomeSection id="categories" band>
       <h2>Explore categories</h2>
       <div className="category-grid">{categories.map(([label, query, icon]) =>
@@ -138,8 +139,9 @@ export function Home() {
     <HomeSection id="food">
       <div className="heading"><h2>Available food</h2><Link to="/browse">View all listings</Link></div>
       {active?.length ? <div className="cards">{active.map(item => <ListingCard key={item.id} listing={item} now={now} />)}</div> :
-        sectionStatus(food, <p className="section-state">No food is available right now. <Link to="/listings/new?type=donation">Share surplus food</Link></p>)}
+        sectionStatus(food, <p className="section-state">No food is available right now. <Link to="/listings/new?type=donation">Have surplus to share?</Link></p>)}
     </HomeSection>
+    <HowItWorks />
     <HomeSection id="upcoming" band>
       <div className="heading"><h2>Upcoming events</h2><Link to="/events">View all events</Link></div>
       {upcoming?.length ? <ul className="home-events">{upcoming.map(event => <li key={event.id}>
@@ -148,7 +150,11 @@ export function Home() {
         <span>{!event.remainingSeats ? 'Full' : event.remainingSeats === 1 ? '1 seat left' : event.remainingSeats + ' seats left'}</span>
       </li>)}</ul> : sectionStatus(events, <p className="section-state">No upcoming events are listed yet.</p>)}
     </HomeSection>
-    <Safety />
+    <HomeSection id="safety"><div className="heading"><h2>Food safety and pickup privacy</h2>
+      <Link to="/help#safety">Read the safety guidance</Link></div>
+      <p id="privacy" className="muted">Listings and photos are public. The publisher and approved requester can see exact pickup details.</p>
+      <Link id="reporting" to="/help#reporting">How to report a listing</Link>
+    </HomeSection>
     <HomeSection id="community-impact" band>
       <div className="heading"><h2>Community impact</h2><Link to="/impact">View impact</Link></div>
       {impact.data?.completedCollections ? <div className="home-impact">

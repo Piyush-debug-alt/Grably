@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
-import { Link, Navigate, NavLink, Outlet, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
+import { Link, Navigate, NavLink, Outlet, Route, Routes, useLocation, useNavigate, useNavigationType } from 'react-router-dom';
 import { accountHome, AccountForm, Protected, useAuth } from './auth';
 import { Activity, AccountNavigation, Marketplace, Notifications, Profile, Saved, Settings, PersonalImpact } from './Account';
 import { demoMode, owners, receivers, roleNames, useResource } from './api';
@@ -24,6 +24,13 @@ export default function App() {
   const { user, loading, connectionError, signOut, sessionVersion } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
+  const navigationType = useNavigationType();
+  const browsePositions = useRef(new Map());
+  useEffect(() => {
+    const previous = history.scrollRestoration;
+    history.scrollRestoration = 'manual';
+    return () => { history.scrollRestoration = previous; };
+  }, []);
   const [error, setError] = useState('');
   const [theme, setTheme] = useState(document.documentElement.dataset.theme || 'light');
   const [menu, setMenu] = useState(false);
@@ -54,7 +61,8 @@ export default function App() {
   useEffect(() => {
     setMenu(false);
     setAccountPanel('');
-    const section = location.hash.slice(1);
+    const saved = navigationType === 'POP' && browsePositions.current.get(location.key);
+    const section = saved ? '' : location.hash.slice(1);
     if (section && section !== 'top') {
       const target = document.getElementById(section);
       target?.scrollIntoView();
@@ -76,8 +84,33 @@ export default function App() {
         for (const input of inputs) window.addEventListener(input, stopFollowingTeam, { passive: true });
         return stopFollowingTeam;
       }
-    } else window.scrollTo({ top: 0, behavior: section === 'top' ? 'auto' : 'instant' });
+    } else {
+      window.scrollTo({ top: saved || 0, behavior: 'instant' });
+      if (saved > window.scrollY) {
+        const main = document.getElementById('main');
+        const observer = new ResizeObserver(() => {
+          window.scrollTo({ top: saved, behavior: 'instant' });
+          if (window.scrollY >= saved - 1) stop();
+        });
+        function stop() {
+          observer.disconnect();
+          for (const event of ['pointerdown', 'wheel', 'touchstart', 'keydown']) window.removeEventListener(event, stop);
+        }
+        if (main) observer.observe(main);
+        for (const event of ['pointerdown', 'wheel', 'touchstart', 'keydown']) window.addEventListener(event, stop, { passive: true });
+        return stop;
+      }
+    }
   }, [location.key, loading]);
+
+  useEffect(() => {
+    if (!['/browse', '/marketplace'].includes(location.pathname)) return;
+    function rememberScroll() {
+      browsePositions.current.set(location.key, window.scrollY);
+    }
+    window.addEventListener('scroll', rememberScroll, { passive: true });
+    return () => window.removeEventListener('scroll', rememberScroll);
+  }, [location.key, location.pathname]);
 
   useEffect(() => {
     if (!accountPanel && !menu) return;

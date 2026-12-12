@@ -30,23 +30,28 @@ function ListingPhoto({ listing, className, lazy = false }) {
 }
 
 export function ListingCard({ listing, now, onSavedChange, nearby }) {
+  const { pathname, search } = useLocation();
   const url = '/listings/' + listing.id;
+  const browseFrom = pathname === '/browse' || pathname === '/marketplace' ? pathname + search : null;
   const point = publicPoint(listing);
   const km = nearby && point ? L.latLng(nearby.lat, nearby.lng).distanceTo(point) / 1000 : null;
   return <article className="card product-card">
     <div className="product-body">
-      <h3><Link className="product-link" to={url}>{listing.name}</Link></h3>
+      <h3><Link className="product-link" to={url} state={{ browseFrom }}>{listing.name}</Link></h3>
       <p className="listing-kind">{listing.category}{listing.diet && listing.diet !== 'unspecified' && ' / ' + listing.diet}</p>
-      <p className="product-price">{listing.type === 'sale' ? money(listing.price) : 'Free donation'}</p>
+      <p className="product-price">{listing.type === 'sale' ? money(listing.price) + ' total' : 'Free donation'}</p>
       <div className="product-facts">
         <span><Icon name="location" size={16} />{listing.area} (approx.)</span>
         <span><Icon name="box" size={16} />{foodQuantity(listing.quantity, listing.unit)}</span>
       </div>
-      {km !== null && <small className="muted">About {Math.max(1, Math.round(km))} km away</small>}
+      {km !== null && <small className="muted">{km < 1 ? 'Within about 1 km' : 'About ' + Math.round(km) + ' km away'}</small>}
       {listing.ownerName && <p className="listing-kind">{listing.type === 'sale' ? 'Sold by' : 'Donated by'} {listing.ownerName}
         {listing.donorKind && <> · {listing.donorKind}</>}</p>}
       <small className="record-reference">Listing {listing.id}</small>
-      <Expiry date={listing.expiresAt} now={now} />
+      <div className="card-availability">
+        {listing.status === 'available' && Date.parse(listing.expiresAt) > now && <span>Available</span>}
+        <Expiry date={listing.expiresAt} now={now} />
+      </div>
     </div>
     <ListingPhoto key={listing.imageUrl} listing={listing} className="product-photo" lazy />
     <SaveButton id={listing.id} name={listing.name} onChange={onSavedChange} compact />
@@ -71,7 +76,7 @@ function publicPoint(listing) {
   return Number.isFinite(lng) && Number.isFinite(lat) && Math.abs(lng) <= 180 && Math.abs(lat) <= 90 ? [lat, lng] : null;
 }
 
-function areaPopup(items, navigate) {
+function areaPopup(items, navigate, browseFrom) {
   const popup = document.createElement('div');
   popup.className = 'map-popup';
   const title = document.createElement('strong');
@@ -84,7 +89,7 @@ function areaPopup(items, navigate) {
     link.addEventListener('click', event => {
       if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
       event.preventDefault();
-      navigate(link.getAttribute('href'));
+      navigate(link.getAttribute('href'), { state: { browseFrom } });
     });
     popup.append(link);
   }
@@ -93,6 +98,8 @@ function areaPopup(items, navigate) {
 
 function ListingMap({ listings, selected, single = false, saved = false }) {
   const navigate = useNavigate();
+  const { pathname, search } = useLocation();
+  const browseFrom = pathname === '/browse' ? pathname + search : null;
   const element = useRef(null);
   const [tilesFailed, setTilesFailed] = useState(false);
   const map = useRef(null);
@@ -141,14 +148,14 @@ function ListingMap({ listings, selected, single = false, saved = false }) {
       const area = L.circle(point, { radius: 1600, color: '#24734b', fillOpacity: 0.16, weight: 2 }).addTo(layer);
       if (single) area.bindTooltip('Approximate pickup area');
       else {
-        area.bindPopup(areaPopup(items, navigate), { maxWidth: 220, maxHeight: 240 });
+        area.bindPopup(areaPopup(items, navigate, browseFrom), { maxWidth: 220, maxHeight: 240 });
         for (const item of items) areas.current.set(item.id, area);
       }
       bounds.current.extend(area.getBounds());
     }
     fit();
     return () => { layer.remove(); areas.current.clear(); };
-  }, [listings, single, showMap, navigate]);
+  }, [listings, single, showMap, navigate, browseFrom]);
 
   useEffect(() => {
     if (selected == null) {
@@ -321,7 +328,7 @@ export function Browse({ nearby, setNearby }) {
   const [params, setParams] = useSearchParams();
   const [geoError, setGeoError] = useState('');
   const [locating, setLocating] = useState(false);
-  const view = params.get('view') || 'grid';
+  const view = ['list', 'map'].includes(params.get('view')) ? params.get('view') : 'grid';
   const drawer = useRef(null);
   const filterButton = useRef(null);
   const [drawerVersion, setDrawerVersion] = useState(0);
@@ -330,13 +337,16 @@ export function Browse({ nearby, setNearby }) {
   const usingNearby = wantsNearby && !!nearby;
   const needsLocation = wantsNearby && !nearby;
   const query = new URLSearchParams(params);
-  const page = Number(params.get('page')) || 1;
+  const requestedPage = Number(params.get('page'));
+  const page = Number.isInteger(requestedPage) && requestedPage >= 1 && requestedPage <= 1000 ? requestedPage : 1;
   const type = params.get('type');
   const expiring = params.get('expiresWithin');
   query.delete('nearby');
   query.delete('view');
   query.delete('lat');
   query.delete('lng');
+  if (!demoMode) query.set('excludeDemo', '1');
+  if (page === 1) query.delete('page');
   if (usingNearby) {
     query.set('lat', nearby.lat);
     query.set('lng', nearby.lng);
@@ -392,7 +402,7 @@ export function Browse({ nearby, setNearby }) {
   function reset() {
     update(params.get('sort') === 'distance' ? { sort: '' } : {}, filterKeys);
     setGeoError('');
-    drawer.current.close();
+    if (drawer.current.open) drawer.current.close();
   }
 
   function removeFilter(keys) {
@@ -431,18 +441,18 @@ export function Browse({ nearby, setNearby }) {
             update({ area, nearby: '', km: '', sort: query.get('sort') === 'distance' ? '' : query.get('sort') });
             event.currentTarget.closest('details').open = false;
           }}>
-            <label>Pickup area<input name="area" maxLength="80" defaultValue={params.get('area') || ''} /></label>
+            <label>Pickup area<input key={params.get('area') || ''} name="area" maxLength="80" defaultValue={params.get('area') || ''} /></label>
             <button>Set area</button>
           </form></div>
         </details>
         <FoodSearch query={params.get('q') || ''} onSearch={q => update({ q })} />
-        <button ref={filterButton} type="button" className="secondary filter-toggle" aria-haspopup="dialog" aria-controls="advanced-filters" onClick={() => {
+        <button id="browse-filters" ref={filterButton} type="button" className="secondary filter-toggle" aria-haspopup="dialog" aria-controls="advanced-filters" onClick={() => {
           setDrawerVersion(version => version + 1);
           drawer.current.showModal();
         }}><Icon name="filter" size={16} /> Filters {selected.length > 0 && <span className="filter-count">{selected.length}</span>}</button>
       </div>
       <div className="quick-filters" aria-label="Quick filters">
-        <button type="button" className="secondary" aria-pressed={!type && !expiring && !usingNearby} onClick={() => update({ type: '', nearby: '', sort: '', expiresWithin: '' }, ['minPrice', 'maxPrice', 'km'])}>All food</button>
+        <button type="button" className="secondary" aria-pressed={!type} onClick={() => setType('')}>All food</button>
         <button type="button" className="secondary" aria-pressed={type === 'donation'} onClick={() => setType(type === 'donation' ? '' : 'donation')}>Free donations</button>
         <button type="button" className="secondary" aria-pressed={type === 'sale'} onClick={() => setType(type === 'sale' ? '' : 'sale')}>For sale</button>
         <button id="nearby" type="button" className="secondary" aria-pressed={usingNearby} disabled={locating} onClick={useNearby}>{locating ? 'Locating…' : 'Nearby'}</button>
@@ -481,7 +491,13 @@ export function Browse({ nearby, setNearby }) {
       <button type="button" className="clear-filters" onClick={reset}>Clear all</button>
     </div>}
     {error && <p className="notice error" role="alert">{error} <button className="secondary" onClick={reload}>Retry</button></p>}
-    {active?.length === 0 && <p>No available listings match this search. Try a different area or <button type="button" className="secondary" onClick={() => { setParams({}); setGeoError(''); }}>clear the search</button>.</p>}
+    {active?.length === 0 && <div className="section-state empty-results">
+      <p>No available food matches this search.</p>
+      {(selected.length > 0 || params.has('q') || page > 1) && <button type="button" className="secondary" onClick={() => {
+        setParams(view === 'grid' ? {} : { view });
+        setGeoError('');
+      }}>Clear search and filters</button>}
+    </div>}
     {view === 'map' && <ResultsMap listings={active || emptyListings} now={now} nearby={usingNearby ? nearby : null} />}
     {view !== 'map' && active?.length > 0 &&
       <div className={view === 'list' ? 'listing-rows' : 'cards'}>{active.map(listing =>
@@ -489,7 +505,7 @@ export function Browse({ nearby, setNearby }) {
     {data && (page > 1 || data.hasNext) && <div className="actions">
       <button className="secondary" disabled={page === 1} onClick={() => setParams({ ...Object.fromEntries(params), page: page - 1 })}>Previous</button>
       <span>Page {page}</span>
-      <button className="secondary" disabled={!data.hasNext} onClick={() => setParams({ ...Object.fromEntries(params), page: page + 1 })}>Next</button>
+      <button className="secondary" disabled={!data.hasNext || page >= 1000} onClick={() => setParams({ ...Object.fromEntries(params), page: page + 1 })}>Next</button>
     </div>}
     {view !== 'map' && recent.length > 0 && <section className="dashboard-section"><h2>Recently viewed</h2><div className="actions">
       {recent.map(item => <Link key={item.id} to={'/listings/' + item.id}>{item.name}</Link>)}
@@ -512,6 +528,9 @@ export function ListingDetails() {
 }
 
 function ListingPage({ id }) {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const browseFrom = typeof location.state?.browseFrom === 'string' ? location.state.browseFrom : '';
   const [params] = useSearchParams();
   const largeMap = params.get('view') === 'map';
   const { data: publicListing, error } = useResource('/listings/' + id);
@@ -521,17 +540,22 @@ function ListingPage({ id }) {
   const owned = useResource(canOwn && error ? '/listings/mine' : null);
   const requests = useResource(mayRequest ? '/requests/mine' : null);
   const [submitted, setSubmitted] = useState(null);
-  const request = requests.data?.find(item => item.listingId === id) || submitted;
+  const storedRequest = requests.data?.find(item => item.listingId === id) || submitted;
   const listing = publicListing || owned.data?.find(item => item.id === id);
   const mapListings = useMemo(() => listing ? [listing] : [], [listing]);
-  const related = useResource(listing?.category ? '/listings?' + new URLSearchParams({ category: listing.category }) : null);
+  const related = useResource(listing?.category ? '/listings?' + new URLSearchParams({
+    category: listing.category, ...(!demoMode && { excludeDemo: '1' }),
+  }) : null);
   const now = useClock();
+  const request = storedRequest && ['approved', 'pending'].includes(storedRequest.status) &&
+    Date.parse(storedRequest.expiresAt || listing?.expiresAt) <= now
+    ? { ...storedRequest, status: 'expired' } : storedRequest;
   const [failure, setFailure] = useState('');
   const [busy, setBusy] = useState(false);
   const [share, setShare] = useState('');
   const url = '/listings/' + id;
   useEffect(() => {
-    if (!publicListing) return;
+    if (!publicListing || (!demoMode && publicListing.demo)) return;
     const recent = recentListings().filter(item => item.id !== id).slice(0, 4);
     try { localStorage.setItem(recentKey, JSON.stringify([{ id, name: publicListing.name }, ...recent])); }
     catch { /* Browsing works without local storage. */ }
@@ -552,7 +576,7 @@ function ListingPage({ id }) {
   const available = listing?.status === 'available' && Date.parse(listing.expiresAt) > now;
   let actions;
   if (owner) actions = <>
-    {available && canOwn && <Link className="button" to={url + '/edit'}>Edit listing</Link>}
+    {canOwn && <Link className="button" to="/listings/manage">Manage listing</Link>}
     <Link className={available ? 'button secondary' : 'button'} to="/incoming">View incoming requests</Link>
   </>;
   else if (request) actions = <>
@@ -561,11 +585,18 @@ function ListingPage({ id }) {
   </>;
   else if (!available) actions = <Link className="button secondary" to="/browse">Find available food</Link>;
   else if (!user) actions = <Link className="button" to="/login" state={{ from: url }}>Sign in to request</Link>;
-  else if (!mayRequest) actions = <p className="muted">Donor, receiver and NGO accounts can request food.</p>;
+  else if (!mayRequest) actions = <p className="muted">This account can browse food and review listings.</p>;
   else if (requests.error) actions = <p role="alert">Could not check your requests. <button className="secondary" onClick={requests.reload}>Retry</button></p>;
   else actions = <button disabled={busy || !requests.data} onClick={sendRequest}>{busy ? 'Sending request' : listing.type === 'sale' ? 'Request to buy' : 'Request food'}</button>;
 
-  const back = <Link className="back-link with-icon" to="/browse"><Icon name="arrowLeft" size={16} /> Explore food</Link>;
+  const fromMarketplace = browseFrom === '/marketplace' || browseFrom?.startsWith('/marketplace?');
+  const fromBrowse = browseFrom === '/browse' || browseFrom?.startsWith('/browse?');
+  const fromResults = fromMarketplace || fromBrowse;
+  const back = <Link className="back-link with-icon" to={fromResults ? browseFrom : '/browse'} onClick={event => {
+    if (!fromResults || event.button !== 0 || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+    event.preventDefault();
+    navigate(-1);
+  }}><Icon name="arrowLeft" size={16} /> {fromMarketplace ? 'Back to marketplace' : fromBrowse ? 'Back to results' : 'Explore food'}</Link>;
   if (!listing) {
     if (!error || (canOwn && !owned.error && !owned.data) || (mayRequest && !requests.error && !requests.data)) return <p role="status">Loading listing...</p>;
     return <section className="listing-page">{back}<div className="panel listing-unavailable"><h1>{request?.listingName || 'Listing unavailable'}</h1>
@@ -578,7 +609,7 @@ function ListingPage({ id }) {
   ].filter(([, value]) => value);
   const pickupMap = <section className={'listing-location' + (largeMap ? ' large-map' : '')}>
     <div className="heading"><div><h2>Approximate pickup location</h2><p className="muted">{listing.area}</p></div>
-      {publicPoint(listing) && <Link className="button secondary" to={largeMap ? url : url + '?view=map'}>
+      {publicPoint(listing) && <Link className="button secondary" replace state={location.state} to={largeMap ? url : url + '?view=map'}>
         <Icon name={largeMap ? 'arrowLeft' : 'map'} size={16} /> {largeMap ? 'Back to listing' : 'Open Larger Map'}
       </Link>}
     </div>
@@ -594,16 +625,17 @@ function ListingPage({ id }) {
         <small className="record-reference">Listing {id}</small>
       </header>
       <aside className="listing-purchase" aria-label="Request and pickup">
-        <p className="listing-offer detail-offer"><strong>{listing.type === 'sale' ? money(listing.price) : 'Free donation'}</strong>{listing.quantity != null && <span>{foodQuantity(listing.quantity, listing.unit)}</span>}</p>
+        <p className="listing-offer detail-offer"><strong>{listing.type === 'sale' ? money(listing.price) + ' total' : 'Free donation'}</strong></p>
+        {listing.quantity != null && <p className="muted">Whole listing · {foodQuantity(listing.quantity, listing.unit)}</p>}
         <Expiry date={listing.expiresAt} now={now} />
         {!available && <p className="muted">This listing is no longer available to request.</p>}
         {request && <p className="listing-request-state" role="status">Request status: {request.status} <span className="record-reference">Request #{request.id}</span></p>}
         {failure && <p className="notice error" role="alert">{failure}</p>}
         <div className="actions listing-cta">{actions}{available && !owner && <SaveButton id={id} name={listing.name} />}</div>
         <dl className="listing-pickup">
-          {listing.area && <div><dt><Icon name="location" size={16} /> Pickup area</dt><dd>{listing.area}</dd></div>}
+          {listing.area && <div><dt><Icon name="location" size={16} /> Approximate pickup area</dt><dd>{listing.area}</dd></div>}
           {listing.pickupWindow && <div><dt><Icon name="clock" size={16} /> Pickup window</dt><dd>{listing.pickupWindow}</dd></div>}
-          {listing.ownerName && <div><dt><Icon name="user" size={16} /> Shared by</dt><dd>{listing.ownerName}{listing.donorKind && ' / ' + listing.donorKind}</dd></div>}
+          {listing.ownerName && <div><dt><Icon name="user" size={16} /> {listing.type === 'sale' ? 'Sold by' : 'Donated by'}</dt><dd>{listing.ownerName}{listing.donorKind && ' · ' + listing.donorKind}</dd></div>}
         </dl>
 
       </aside>

@@ -39,7 +39,7 @@
 [data-theme="dark"] {
   color-scheme: dark;
   --ink: #f5f5f5;
-  --muted: #a3a3a3;
+  --muted: #b8b8b8;
   --canvas: #0d0d0d;
   --nav: #141414;
   --hero: var(--nav);
@@ -130,8 +130,9 @@ nav a, .account-menu .account-trigger, .header-sign-in { display: inline-flex; a
 .role-choice input { appearance: auto; accent-color: var(--accent); width: 16px; height: 16px; min-height: 0; margin: 4px 0 0; padding: 0; }
 .role-choice small { display: block; color: var(--muted); font-weight: 400; }
 .hero { background: var(--hero); }
-.hero h1 { display: grid; max-width: 16ch; font: 400 clamp(2.25rem, 4.6vw, 4rem)/1.08 Georgia, serif; letter-spacing: -.025em; color: var(--heading); }
-.hero h1 span { grid-area: 1 / 1; }
+.hero h1 { position: relative; max-width: 16ch; font: 400 clamp(2.25rem, 4.6vw, 4rem)/1.08 Georgia, serif; letter-spacing: -.025em; color: var(--heading); }
+.hero h1 span { display: block; }
+.hero h1 .hero-title-typed { position: absolute; inset: 0; }
 .hero-title-full { visibility: hidden; }
 .hero-copy > p { max-width: 50ch; margin-block: 16px 24px; font-size: clamp(1rem, 1.6vw, 1.125rem); color: var(--muted); }
 .hero-actions { gap: 12px; }
@@ -416,7 +417,7 @@ details p { color: var(--muted); margin-top: 8px; }
   :where(*) { transition-duration: 0s !important; }
   .home-section.revealed, .theme-toggle svg { animation: none; }
   .hero-title-full { visibility: visible; }
-  .hero-title-typed { display: none; }
+  .hero h1 .hero-title-typed { display: none; }
 }
 
 .market-search-band { display: grid; gap: 16px; }
@@ -507,7 +508,7 @@ details p { color: var(--muted); margin-top: 8px; }
 .report-dialog[open] { margin-top: 16px; border-top: 1px solid var(--line); padding-top: 12px; }
 .card { transition: background-color 160ms var(--easing), border-color 160ms var(--easing); }
 .card:focus-within, .card:hover { border-color: var(--input-line); }
-.listing-rows { display: grid; gap: 12px; max-width: 760px; }
+.listing-rows { display: grid; gap: 12px; max-width: 960px; }
 .listing-rows .card img { max-height: 160px; object-fit: cover; }
 .market-role-note { margin: 0; font-size: .875rem; }
 .market-section .cards:not(.stats) { grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr)); }
@@ -645,6 +646,17 @@ details p { color: var(--muted); margin-top: 8px; }
 .product-link:focus-visible::after { outline: 2px solid var(--accent); outline-offset: 3px; }
 .product-card .listing-kind { font-size: .8125rem; text-transform: none; }
 .product-card .product-price { font-size: 1.0625rem; font-weight: 600; color: var(--accent); font-variant-numeric: tabular-nums; }
+.listing-rows .product-card:has(> .product-photo) { grid-template-columns: minmax(0, 1fr) clamp(88px, 25vw, 160px); }
+.card-availability { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; color: var(--accent); font-size: .8125rem; }
+.card-availability .product-expiry { margin: 0; }
+.empty-results { padding-block: 16px; }
+.market-search-band .market-tools { grid-template-columns: minmax(144px, 224px) minmax(0, 1fr) auto; }
+#browse-filters { scroll-margin-top: calc(var(--header-height) + 16px); }
+@media (max-width: 620px) {
+  .public-layout.home-content .home-section { padding-block: 24px; }
+  .market-search-band .market-tools { grid-template-columns: minmax(0, 1fr) auto; }
+  .market-search-band .food-search { grid-column: 1 / -1; grid-row: 2; }
+}
 .product-facts { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 4px; }
 .product-facts > span, .product-expiry { display: flex; align-items: center; gap: 4px; color: var(--muted);
   font-size: .8125rem; font-variant-numeric: tabular-nums; }
