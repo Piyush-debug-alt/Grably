@@ -3,7 +3,7 @@ const cron = require('node-cron');
 const { Listing, Message } = require('./models');
 const { sql, transaction, lockListing, cache, notify } = require('./database');
 const { authenticate, listingOwner, customer } = require('./auth');
-const { invalidate } = require('./listings');
+const { invalidate, listingTerms } = require('./listings');
 const { fail, mongoId, sqlId } = require('./validation');
 
 const router = express.Router();
@@ -31,24 +31,35 @@ async function forRequest(id, work) {
   });
 }
 
-async function syncListing(id, orderStatus) {
-  const states = {
-    approved: { next: 'reserved', from: ['available'] },
-    collected: { next: 'collected', from: ['available', 'reserved', 'expired'] },
-    expired: { next: 'expired', from: ['available', 'reserved'] },
-    cancelled: { next: 'withdrawn', from: ['available', 'reserved', 'expired'] },
-  };
-  const state = states[orderStatus];
-  // MySQL commits first. A later expiry pass retries any MongoDB update.
-  await Listing.updateOne({ _id: id, status: { $in: state.from } }, { $set: { status: state.next } })
-    .catch(() => console.warn('Listing status will be reconciled on the next expiry pass.'));
+const listingStates = {
+  approved: { next: 'reserved', from: ['available'] },
+  collected: { next: 'collected', from: ['available', 'reserved', 'expired'] },
+  expired: { next: 'expired', from: ['available', 'reserved'] },
+  cancelled: { next: 'withdrawn', from: ['available', 'reserved', 'expired'] },
+};
+
+async function syncListing(id, fallbackStatus) {
+  let status = fallbackStatus;
+  try {
+    await transaction(async connection => {
+      await lockListing(connection, id);
+      const [order] = await sql('SELECT status FROM orders WHERE listing_id=?', [id], connection);
+      status = order?.status || fallbackStatus;
+      const state = listingStates[status];
+      await Listing.updateOne({ _id: id, status: { $in: state.from } }, { $set: { status: state.next } });
+      if (order) await sql('UPDATE orders SET needs_sync=FALSE WHERE listing_id=?', [id], connection);
+    });
+  } catch {
+    console.warn('Listing status will be reconciled on the next expiry pass.');
+  }
   await invalidate(id);
-  if (orderStatus !== 'approved') await cache(client => client.del('grably:listing:expiry:' + id));
+  if (status !== 'approved') await cache(client => client.del('grably:listing:expiry:' + id));
 }
 
 const requestColumns = `SELECT r.id, r.listing_id AS listingId, r.listing_name AS listingName,
   r.status, r.created_at AS createdAt, owner.name AS ownerName, receiver.name AS receiverName,
-  o.id AS orderId, o.status AS orderStatus, o.approved_at AS approvedAt, o.collected_at AS collectedAt, o.quantity, o.unit
+  o.id AS orderId, o.status AS orderStatus, o.approved_at AS approvedAt, o.collected_at AS collectedAt, o.quantity, o.unit,
+  o.price AS orderPrice, o.audience AS orderAudience, o.listing_type AS orderType
   FROM requests r JOIN users owner ON owner.id=r.owner_id JOIN users receiver ON receiver.id=r.receiver_id
   LEFT JOIN orders o ON o.request_id=r.id`;
 
@@ -60,9 +71,12 @@ async function requestList(field, id) {
     .select('area quantity unit expiresAt category type audience price imageUrl mediaHidden status pickupWindow').lean();
   const byId = new Map(listings.map(item => [String(item._id), item]));
   const now = new Date();
-  return rows.map(({ orderStatus, ...row }) => {
+  return rows.map(({ orderStatus, orderPrice, orderAudience, orderType, ...row }) => {
     const item = byId.get(row.listingId);
-    if (!item) return row;
+    if (!item) {
+      if (row.status === 'pending' || row.status === 'approved') row.status = 'cancelled';
+      return row.orderId ? { ...row, listing: { type: orderType, audience: orderAudience, price: orderPrice, status: row.status } } : row;
+    }
     let status = item.status;
     if (status !== 'withdrawn') {
       if (orderStatus === 'cancelled') status = 'withdrawn';
@@ -77,7 +91,9 @@ async function requestList(field, id) {
     return {
       ...row, area: item.area, expiresAt: item.expiresAt, listingQuantity: item.quantity, listingUnit: item.unit,
       listing: {
-        category: item.category, type: item.type, audience: item.audience || 'people', price: item.price, status,
+        category: item.category, type: row.orderId ? orderType : item.type,
+        audience: row.orderId ? orderAudience : item.audience || 'people',
+        price: row.orderId && orderPrice != null ? Number(orderPrice) : row.orderId ? null : item.price, status,
         imageUrl: item.mediaHidden || status === 'withdrawn' ? null : item.imageUrl,
         pickupWindow: item.pickupWindow,
       },
@@ -115,8 +131,11 @@ router.post('/', async (req, res) => {
   const id = mongoId(req.body?.listingId);
   const requestId = await transaction(async connection => {
     await lockListing(connection, id);
-    const item = await Listing.findById(id);
+    const item = await Listing.findById(id).select('+imageKey +pickupAddress +pickupPoint');
     checkAvailable(item);
+    if (req.body.listingUpdatedAt && req.body.listingUpdatedAt !== item.updatedAt?.toISOString()) {
+      fail(409, 'This listing was updated. Review the current details before requesting it.');
+    }
     if (item.audience === 'animal_shelters') {
       if (req.user.role !== 'ngo' || req.user.ngoType !== 'animal_shelter') fail(403, 'Only animal shelter NGOs can request this donation.');
       if (req.body.suitabilityConfirmed !== true) fail(400, 'Confirm that your shelter has assessed the food for suitability.');
@@ -125,8 +144,8 @@ router.post('/', async (req, res) => {
     if (order) fail(409, 'This lot is already assigned.');
     if (item.ownerId === req.user.id) fail(400, 'You cannot request your own listing.');
     try {
-      const result = await sql('INSERT INTO requests (listing_id, owner_id, receiver_id, listing_name) VALUES (?, ?, ?, ?)',
-        [id, item.ownerId, req.user.id, item.name], connection);
+      const result = await sql('INSERT INTO requests (listing_id, owner_id, receiver_id, listing_name, terms_hash) VALUES (?, ?, ?, ?, ?)',
+        [id, item.ownerId, req.user.id, item.name, listingTerms(item)], connection);
       await notify(item.ownerId, 'New request for ' + item.name, requestLink(result.insertId, true), connection);
       return result.insertId;
     } catch (error) {
@@ -141,15 +160,19 @@ router.post('/:id/approve', listingOwner, async (req, res) => {
   const id = sqlId(req.params.id);
   const listingId = await forRequest(id, async (request, connection) => {
     if (request.owner_id !== req.user.id) fail(404, 'Request not found.');
-    const item = await Listing.findById(request.listing_id);
+    const item = await Listing.findById(request.listing_id).select('+imageKey +pickupAddress +pickupPoint');
     if (!item || item.expiresAt <= new Date() || item.status === 'withdrawn') fail(409, 'This listing is no longer available.');
     if (request.status === 'approved') return request.listing_id;
     if (request.status !== 'pending') fail(409, 'Only pending requests can be approved.');
     checkAvailable(item);
+    if (request.terms_hash !== listingTerms(item)) {
+      fail(409, 'The original listing terms cannot be confirmed. Reject this request before proceeding.');
+    }
     try {
       // The unique listing ID in orders is the final guard against double allocation.
-      await sql('INSERT INTO orders (request_id, listing_id, quantity, unit, approved_at) VALUES (?, ?, ?, ?, UTC_TIMESTAMP())',
-        [id, request.listing_id, item.quantity, item.unit], connection);
+      await sql(`INSERT INTO orders (request_id, listing_id, quantity, unit, price, listing_type, audience, demo, approved_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, UTC_TIMESTAMP())`,
+        [id, request.listing_id, item.quantity, item.unit, item.price ?? null, item.type, item.audience || 'people', item.demo === true], connection);
     } catch (error) {
       if (error.code === 'ER_DUP_ENTRY') fail(409, 'This lot is already assigned.');
       throw error;
@@ -184,7 +207,7 @@ router.post('/:id/collect', async (req, res) => {
     if (request.status !== 'approved') fail(409, 'This request has no active approval.');
     const item = await Listing.findById(request.listing_id);
     if (!item || item.status === 'withdrawn' || item.expiresAt <= new Date()) fail(409, 'Expired or withdrawn food cannot be collected.');
-    const order = await sql("UPDATE orders SET status='collected', collected_at=UTC_TIMESTAMP() WHERE request_id=? AND status='approved'",
+    const order = await sql("UPDATE orders SET status='collected', needs_sync=TRUE, collected_at=UTC_TIMESTAMP() WHERE request_id=? AND status='approved'",
       [id], connection);
     if (!order.affectedRows) fail(409, 'This order is no longer active.');
     await sql("UPDATE requests SET status='collected' WHERE id=?", [id], connection);
@@ -221,19 +244,53 @@ async function requestParticipant(id, userId) {
   return request;
 }
 
+async function conversationOpen(request) {
+  if (!['pending', 'approved'].includes(request.status)) return false;
+  return !!await Listing.exists({ _id: request.listing_id, status: { $in: ['available', 'reserved'] }, expiresAt: { $gt: new Date() } });
+}
+
+async function withOpenConversation(id, userId, work) {
+  return forRequest(sqlId(id), async (request, connection) => {
+    if (request.owner_id !== userId && request.receiver_id !== userId) fail(403, 'This chat belongs to the request participants.');
+    if (!await conversationOpen(request)) fail(409, 'This conversation is closed. You can still read its messages.');
+    return work(request, connection);
+  });
+}
+
+async function reconcileOrders() {
+  let cursor = 0;
+  while (true) {
+    const orders = await sql('SELECT id, listing_id, status FROM orders WHERE needs_sync=TRUE AND id>? ORDER BY id LIMIT 100', [cursor]);
+    if (!orders.length) return;
+    cursor = orders.at(-1).id;
+    const listings = await Listing.find({ _id: { $in: orders.map(order => order.listing_id) } }).select('status').lean();
+    const statuses = new Map(listings.map(item => [String(item._id), item.status]));
+    for (const order of orders) {
+      const current = statuses.get(order.listing_id);
+      if (listingStates[order.status].from.includes(current)) await syncListing(order.listing_id, order.status);
+      else await sql('UPDATE orders SET needs_sync=FALSE WHERE id=? AND status=?', [order.id, order.status]);
+    }
+  }
+}
+
 async function expireListings() {
   await sql('DELETE FROM revoked_sessions WHERE expires_at <= UTC_TIMESTAMP()');
-  const open = await sql("SELECT DISTINCT listing_id FROM requests WHERE status IN ('pending','approved')");
-  const withdrawn = await Listing.find({ _id: { $in: open.map(item => item.listing_id) }, status: 'withdrawn' }).select('_id');
-  for (const item of withdrawn) {
-    await transaction(async connection => {
-      await lockListing(connection, item.id);
-      await sql("UPDATE orders SET status='cancelled' WHERE listing_id=? AND status='approved'", [item.id], connection);
-      await sql("UPDATE requests SET status='cancelled' WHERE listing_id=? AND status IN ('pending','approved')", [item.id], connection);
-    });
+  let cursor = '';
+  while (true) {
+    const open = await sql("SELECT DISTINCT listing_id FROM requests WHERE listing_id>? AND status IN ('pending','approved') ORDER BY listing_id LIMIT 100", [cursor]);
+    if (!open.length) break;
+    cursor = open.at(-1).listing_id;
+    const withdrawn = await Listing.find({ _id: { $in: open.map(item => item.listing_id) }, status: 'withdrawn' }).select('_id');
+    for (const item of withdrawn) {
+      await transaction(async connection => {
+        await lockListing(connection, item.id);
+        await sql("UPDATE orders SET status='cancelled', needs_sync=FALSE WHERE listing_id=? AND status='approved'", [item.id], connection);
+        await sql("UPDATE requests SET status='cancelled' WHERE listing_id=? AND status IN ('pending','approved')", [item.id], connection);
+      });
+    }
   }
-  const due = await Listing.find({ status: { $in: ['available', 'reserved'] }, expiresAt: { $lte: new Date() } }).select('_id');
-  for (const item of due) {
+  const due = Listing.find({ status: { $in: ['available', 'reserved'] }, expiresAt: { $lte: new Date() } }).select('_id').cursor({ batchSize: 100 });
+  for await (const item of due) {
     const id = item.id;
     const status = await transaction(async connection => {
       await lockListing(connection, id);
@@ -254,20 +311,13 @@ async function expireListings() {
           }
         }
       }
-      await sql("UPDATE orders SET status='expired' WHERE listing_id=? AND status='approved'", [id], connection);
+      await sql("UPDATE orders SET status='expired', needs_sync=TRUE WHERE listing_id=? AND status='approved'", [id], connection);
       await sql("UPDATE requests SET status='expired' WHERE listing_id=? AND status IN ('pending','approved')", [id], connection);
       return order?.status === 'cancelled' ? 'cancelled' : 'expired';
     });
     if (status) await syncListing(id, status);
   }
-  const orders = await sql('SELECT listing_id, status FROM orders');
-  for (const order of orders) {
-    const [item] = await Listing.find({ _id: order.listing_id }).select('status').lean();
-    const expected = { approved: 'reserved', cancelled: 'withdrawn' }[order.status] || order.status;
-    if (item && item.status !== expected && item.status !== 'withdrawn') {
-      await syncListing(order.listing_id, order.status);
-    }
-  }
+  await reconcileOrders();
 }
 
 function scheduleExpiry() {
@@ -285,4 +335,4 @@ function scheduleExpiry() {
   });
 }
 
-module.exports = { router, requestParticipant, expireListings, scheduleExpiry };
+module.exports = { router, requestParticipant, conversationOpen, withOpenConversation, expireListings, scheduleExpiry };

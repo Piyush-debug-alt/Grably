@@ -154,7 +154,8 @@ function Safety() {
         <div>
           <h3>Before you share or collect</h3>
           <p>Use clean containers, store food at safe temperatures and list known allergens. Ask the publisher about storage or ingredients if you are unsure.</p>
-          <p>A camera photo and expiry timer cannot establish whether food is safe. Only share or collect food you are confident has been handled safely.</p>
+          <p>The listing form uses the live camera. The server validates the JPEG, removes image metadata, records when it received the upload, hashes the supplied coordinates and enforces expiry. Grably relies on the uploader for the authenticity of the photo and location. Donors and recipients assess food condition and suitability themselves.</p>
+          <p>Keep addresses and other personal information out of public descriptions and photographs.</p>
           <p id="reporting">Use <strong>Report listing</strong> on a listing’s detail page if something looks unsafe or misleading.</p>
           <p><a href="https://www.fssai.gov.in/upload/uploadfiles/files/Gazette_Notification_Surplus_Food_06_08_2019.pdf">FSSAI surplus food guidance</a> · <a href="https://www.who.int/activities/promoting-safe-food-handling/five-key-to-safer-food/">WHO’s five keys to safer food</a></p>
         </div>

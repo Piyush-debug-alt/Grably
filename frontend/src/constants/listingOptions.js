@@ -21,3 +21,4 @@ export const UNITS = [
 ];
 
 export const unitLabel = value => UNITS.find(unit => unit.value === value)?.label || value;
+export const countUnits = ['pieces', 'packets', 'items', 'servings'];

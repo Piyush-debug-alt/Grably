@@ -10,7 +10,7 @@ const listings = require('./listings');
 const requests = require('./requests');
 const { attachChat } = require('./chat');
 const events = require('./events');
-const { admin, impact } = require('./impact');
+const { admin, impact, backfillOrderClassifications } = require('./impact');
 const community = require('./community');
 
 const port = Number(process.env.PORT || 3000);
@@ -77,6 +77,7 @@ async function start() {
   }
   await connect();
   await Promise.all([Listing.init(), Event.init(), Message.init()]);
+  await backfillOrderClassifications();
   await auth.setupAdmin();
   await requests.expireListings();
   requests.scheduleExpiry();

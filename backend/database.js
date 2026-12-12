@@ -29,6 +29,12 @@ async function connect() {
   // Keep legacy account and order records intact.
   const migrations = [
     ['orders', 'approved_at', 'TIMESTAMP NULL DEFAULT NULL'],
+    ['orders', 'price', 'DECIMAL(10,2) DEFAULT NULL'],
+    ['orders', 'listing_type', "ENUM('donation','sale') DEFAULT NULL"],
+    ['orders', 'audience', "ENUM('people','animal_shelters') DEFAULT NULL"],
+    ['orders', 'demo', 'BOOLEAN DEFAULT NULL'],
+    ['orders', 'needs_sync', 'BOOLEAN NOT NULL DEFAULT TRUE'],
+    ['requests', 'terms_hash', 'CHAR(64) DEFAULT NULL'],
     ['users', 'ngo_type', "ENUM('food_relief','animal_shelter') DEFAULT NULL"],
   ];
   for (const [table, column, definition] of migrations) {
@@ -39,6 +45,14 @@ async function connect() {
       } catch (error) {
         if (error.code !== 'ER_DUP_FIELDNAME') throw error;
       }
+    }
+  }
+  const [syncIndex] = await pool.query("SHOW INDEX FROM orders WHERE Key_name='orders_needing_sync'");
+  if (!syncIndex.length) {
+    try {
+      await pool.query('ALTER TABLE orders ADD INDEX orders_needing_sync (needs_sync, id)');
+    } catch (error) {
+      if (error.code !== 'ER_DUP_KEYNAME') throw error;
     }
   }
   await mongoose.connect(process.env.MONGO_URI || 'mongodb://127.0.0.1:27017/grably', {

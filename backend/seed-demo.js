@@ -1,6 +1,7 @@
 const bcrypt = require('bcrypt');
 const { connect, close, sql, transaction, lockListing, cache } = require('./database');
 const { Listing, Event, Message } = require('./models');
+const { listingTerms } = require('./listings');
 
 const password = 'GrablyDemo!5627Local';
 const marker = 'Grably fictional demonstration account [local-demo-v1]';
@@ -164,11 +165,13 @@ async function populate(users, connection) {
   for (const [listing, receiver, status, age] of requests) {
     const id = demoId(1, listing);
     const owner = users[listing === 10 ? 3 : 0].id;
-    const result = await sql('INSERT IGNORE INTO requests (listing_id,owner_id,receiver_id,listing_name,status,created_at) VALUES (?,?,?,?,?,?)',
-      [id, owner, users[receiver].id, 'Demo: ' + food[listing][0], status, time(-age)], connection);
+    const item = await Listing.findById(id).select('+imageKey +pickupAddress +pickupPoint');
+    const result = await sql('INSERT IGNORE INTO requests (listing_id,owner_id,receiver_id,listing_name,status,created_at,terms_hash) VALUES (?,?,?,?,?,?,?)',
+      [id, owner, users[receiver].id, item.name, status, time(-age), listingTerms(item)], connection);
     if (result.affectedRows && ['approved', 'collected', 'expired'].includes(status)) {
-      await sql('INSERT INTO orders (request_id,listing_id,quantity,unit,status,collected_at) VALUES (?,?,?,?,?,?)',
-        [result.insertId, id, food[listing][2], food[listing][3], status, status === 'collected' ? time(-age + 5) : null], connection);
+      await sql('INSERT INTO orders (request_id,listing_id,quantity,unit,price,listing_type,audience,demo,status,collected_at) VALUES (?,?,?,?,?,?,?,?,?,?)',
+        [result.insertId, id, item.quantity, item.unit, item.price ?? null, item.type, item.audience, true,
+          status, status === 'collected' ? time(-age + 5) : null], connection);
     }
   }
 

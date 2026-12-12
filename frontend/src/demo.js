@@ -1,4 +1,5 @@
 import { createDemo, demoAreaLocations } from './demoData';
+import { countUnits } from './constants/listingOptions';
 
 const storageKey = 'grably-demo-v1';
 const listingRoles = ['donor', 'receiver', 'organiser'];
@@ -77,8 +78,10 @@ function listingView(state, item) {
 }
 
 function eventView(state, item, user) {
-  const { participants, ...event } = item;
-  return { ...event, organiserName: nameOf(state, item.organiserId), joined: participants.includes(user?.id),
+  const { participants, venue, ...event } = item;
+  const joined = participants.includes(user?.id);
+  return { ...event, ...(joined || item.organiserId === user?.id ? { venue } : {}),
+    organiserName: nameOf(state, item.organiserId), joined,
     joinedCount: participants.length, remainingSeats: item.maxSeats - participants.length };
 }
 
@@ -88,7 +91,7 @@ function requestView(state, request) {
     ...request, listingName: item.name, ownerName: nameOf(state, item.ownerId), receiverName: nameOf(state, request.receiverId),
     expiresAt: item.expiresAt, area: item.area, listingQuantity: item.quantity, listingUnit: item.unit,
     quantity: item.quantity, unit: item.unit,
-    listing: { category: item.category, type: item.type, audience: item.audience, price: item.price,
+    listing: { category: item.category, type: item.type, audience: item.audience || 'people', price: item.price,
       imageUrl: listingView(state, item).imageUrl, status: item.status },
   };
 }
@@ -236,15 +239,19 @@ function listings(state, user, method, id, body, query) {
   if (item && !available(item)) fail(409, 'Only available listings can be edited.');
   const input = Object.fromEntries(body);
   if (!item && !input.photo?.size) fail(400, 'Capture a photo to publish a demo listing.');
-  if (!['donation', 'sale'].includes(input.type) || !input.name?.trim() || !input.description?.trim() ||
+  if (!['donation', 'sale'].includes(input.type) || !input.name?.trim() ||
       !(Number(input.quantity) > 0) || !(Date.parse(input.expiresAt) > Date.now())) fail(400, 'Check the listing details and future expiry.');
+  const quantity = Number(input.quantity);
+  if (countUnits.includes(input.unit) && !Number.isInteger(quantity) && !(item?.unit === input.unit && item.quantity === quantity)) {
+    fail(400, 'Enter a whole number for ' + input.unit + '.');
+  }
   if (input.type === 'sale' && !(Number(input.price) > 0)) fail(400, 'Enter a sale price in INR.');
   const eventId = item?.eventId || input.eventId;
   if (eventId) {
     const event = find(state.events, eventId, 'Event');
     if (event.organiserId !== user.id || event.endsAt > now() || event.cancelled || input.type !== 'donation') fail(400, 'Only completed events can contribute leftover donations.');
   }
-  const result = item || { id: 'food-' + crypto.randomUUID(), ownerId: user.id, createdAt: now(), status: 'available', demo: true };
+  const result = item ? { ...item } : { id: 'food-' + crypto.randomUUID(), ownerId: user.id, createdAt: now(), status: 'available', demo: true };
   const audience = input.audience || 'people';
   if (item && (item.audience || 'people') !== audience) fail(400, 'The donation audience cannot change after publishing.');
   if (audience === 'animal_shelters' && (eventId || input.type !== 'donation' || input.shelterFoodConfirmed !== 'yes' ||
@@ -255,14 +262,20 @@ function listings(state, user, method, id, body, query) {
   for (const key of ['name', 'description', 'category', 'unit', 'type', 'area', 'diet', 'ingredients', 'allergens', 'storage', 'preparedAt', 'pickupWindow', 'expiresAt', 'foodCondition', 'intendedAnimals']) {
     if (input[key] !== undefined) result[key] = input[key].trim();
   }
-  Object.assign(result, { quantity: Number(input.quantity), price: input.type === 'sale' ? Number(input.price) : null,
-    donorKind: user.role === 'organiser' ? 'event organiser' : user.donorKind, eventId, updatedAt: now() });
+  Object.assign(result, { quantity, price: input.type === 'sale' ? Number(input.price) : null,
+    donorKind: user.role === 'organiser' ? 'event organiser' : user.donorKind, eventId });
+  if (item && state.requests.some(row => row.listingId === item.id && row.status === 'pending') &&
+    (input.photo?.size || Object.keys(result).some(key => (result[key] ?? '') !== (item[key] ?? '')))) {
+    fail(409, 'Reject pending requests in Incoming Requests before changing the listing details.');
+  }
+  result.updatedAt = now();
   result.location = { coordinates: demoAreaLocations[input.area] || demoAreaLocations.Chandigarh };
   if (input.photo?.size) {
     if (photos.has(result.id)) URL.revokeObjectURL(photos.get(result.id));
     photos.set(result.id, URL.createObjectURL(input.photo));
   }
-  if (!item) state.listings.unshift(result);
+  if (item) Object.assign(item, result);
+  else state.listings.unshift(result);
   return listingView(state, result);
 }
 
@@ -337,13 +350,15 @@ function chat(state, user, method, id, body) {
   const incoming = item.ownerId === user.id;
   if (!incoming && row.receiverId !== user.id) fail(403, 'Only the demo participants can open this conversation.');
   const partnerId = incoming ? row.receiverId : item.ownerId;
+  const closed = !['pending', 'approved'].includes(row.status) || item.expiresAt <= now() || item.status === 'withdrawn';
   if (method === 'POST') {
+    if (closed) fail(409, 'This conversation is closed. You can still read its messages.');
     const text = body.text?.trim();
     if (!text || text.length > 800) fail(400, 'Enter a message of up to 800 characters.');
     state.messages.push({ id: nextId(state.messages), requestId: row.id, senderId: user.id, text, createdAt: now() });
     notify(state, partnerId, 'New message about ' + item.name, '/chat/' + row.id);
   }
-  return { name: item.name, partner: nameOf(state, partnerId), incoming, messages: state.messages.filter(message => message.requestId === row.id) };
+  return { name: item.name, partner: nameOf(state, partnerId), incoming, closed, messages: state.messages.filter(message => message.requestId === row.id) };
 }
 
 function events(state, user, method, id, action, body) {
@@ -380,12 +395,14 @@ function events(state, user, method, id, action, body) {
     return null;
   }
   const maxSeats = Number(body.maxSeats);
+  if (!item && !body.venue?.trim()) fail(400, 'Enter a venue address.');
   if (!(Date.parse(body.startsAt) > Date.now()) || !(Date.parse(body.endsAt) > Date.parse(body.startsAt)) ||
       !Number.isInteger(maxSeats) || maxSeats < (item?.participants.length || 1) ||
       !body.name?.trim() || !body.area?.trim() || !body.description?.trim()) fail(400, 'Check the event details, dates and capacity.');
   const result = item || { id: 'event-' + crypto.randomUUID(), organiserId: user.id, participants: [], cancelled: false };
   const { name, description, area, startsAt, endsAt } = body;
   Object.assign(result, { name, description, area, startsAt, endsAt, maxSeats });
+  if (body.venue?.trim()) result.venue = body.venue.trim();
   if (!item) state.events.push(result);
   else for (const id of item.participants) notify(state, id, name + ' was updated.', '/events/' + item.id);
   return eventView(state, result, user);

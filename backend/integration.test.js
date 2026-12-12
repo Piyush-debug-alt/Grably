@@ -131,7 +131,7 @@ test('Grably with MySQL and MongoDB', { timeout: 90000 }, async t => {
     mysqlConnection = await mysql.createConnection(mysqlSettings);
     await mongoose.connect(process.env.MONGO_URI);
     const { Listing, Event, Message } = require('./models');
-    let donor, receiver, ngo, organiser, admin, lot, request, expired, removedRequest, revokedCookie, persistedEvent;
+    let donor, receiver, ngo, organiser, admin, lot, request, expired, removedRequest, revokedCookie, persistedEvent, chatRequestId;
 
     await t.test('registration, password hashes, cookies and roles', async () => {
       await call('/health', 200);
@@ -481,13 +481,18 @@ test('Grably with MySQL and MongoDB', { timeout: 90000 }, async t => {
     });
 
     await t.test('authenticated socket rooms, live messages and persisted history', async () => {
+      const chatListing = (await call('/listings', 201, {
+        method: 'POST', cookie: donor.cookie, body: photoForm(formFields({ name: prefix + ' chat fixture' })),
+      })).data;
+      const pendingChat = (await call('/requests', 201, { method: 'POST', cookie: request.participant.cookie, body: { listingId: chatListing.id } })).data;
+      chatRequestId = pendingChat.id;
       const guest = socket();
       assert.match((await connectSocket(guest, 'connect_error')).message, /Sign in/);
       const from = socket(donor.cookie);
       const to = socket(request.participant.cookie);
       const outside = socket(request.other.cookie);
       await Promise.all([connectSocket(from), connectSocket(to), connectSocket(outside)]);
-      const payload = { requestId: request.id };
+      const payload = { requestId: chatRequestId };
       assert.equal((await outside.timeout(3000).emitWithAck('chat:join', payload)).ok, false);
       assert.equal((await outside.timeout(3000).emitWithAck('chat:send', { ...payload, text: 'forbidden' })).ok, false);
       assert.equal((await from.timeout(3000).emitWithAck('chat:join', payload)).ok, true);
@@ -500,16 +505,28 @@ test('Grably with MySQL and MongoDB', { timeout: 90000 }, async t => {
       assert.equal(delivered.text, 'Thanks for collecting!');
       assert.equal(delivered.senderId, donor.id);
       assert.equal(delivered.pickupAddress, undefined);
-      assert.equal(await Message.countDocuments({ requestId: request.id }), 1);
+      assert.equal(await Message.countDocuments({ requestId: chatRequestId }), 1);
       to.disconnect();
       const again = socket(request.participant.cookie);
       await connectSocket(again);
       const history = await again.timeout(3000).emitWithAck('chat:join', payload);
       assert.equal(history.messages[0].text, 'Thanks for collecting!');
-      assert.equal(history.conversation.name, lot.name);
+      assert.equal(history.conversation.name, chatListing.name);
       assert.equal(history.conversation.partner, donor.name);
       assert.equal(history.conversation.pickupAddress, undefined);
       assert.equal(history.conversation.pickupPoint, undefined);
+      assert.equal(history.conversation.closed, false);
+      await Listing.updateOne({ _id: chatListing.id }, { $set: { expiresAt: new Date(Date.now() - 1000) } });
+      const closed = await from.timeout(3000).emitWithAck('chat:send', { ...payload, text: 'Expired chat' });
+      assert.equal(closed.closed, true);
+      assert.equal(closed.ok, false);
+      const archived = await again.timeout(3000).emitWithAck('chat:join', payload);
+      assert.equal(archived.conversation.closed, true);
+      assert.equal(archived.messages.length, 1);
+      assert.equal((await again.timeout(3000).emitWithAck('chat:join', { requestId: request.id })).conversation.closed, true);
+      assert.equal((await again.timeout(3000).emitWithAck('chat:send', { requestId: request.id, text: 'Collected chat' })).closed, true);
+      assert.equal((await from.timeout(3000).emitWithAck('chat:join', { requestId: removedRequest })).conversation.closed, true);
+      assert.equal((await from.timeout(3000).emitWithAck('chat:send', { requestId: removedRequest, text: 'Cancelled chat' })).closed, true);
       const login = await call('/auth/login', 200, { method: 'POST', body: { email: donor.email, password } });
       const secondCookie = login.headers.get('set-cookie').split(';')[0];
       assert.notEqual(secondCookie, donor.cookie);
@@ -525,7 +542,7 @@ test('Grably with MySQL and MongoDB', { timeout: 90000 }, async t => {
 
     await t.test('event ownership, atomic seat limits and leftover donations', async () => {
       const payload = {
-        name: prefix + ' gathering', description: 'Community gathering', area: 'Sector 17',
+        name: prefix + ' gathering', description: 'Community gathering', area: 'Sector 17', venue: 'Fixture venue address',
         startsAt: new Date(Date.now() + 3600000).toISOString(),
         endsAt: new Date(Date.now() + 7200000).toISOString(), maxSeats: 1,
       };
@@ -542,10 +559,15 @@ test('Grably with MySQL and MongoDB', { timeout: 90000 }, async t => {
       assert.deepEqual(replies.map(result => result.status).sort(), [200, 409]);
       assert.equal((await call('/events/' + event.id, 200)).data.remainingSeats, 0);
       const joined = replies[0].status === 200 ? receiver : ngo;
+      const unjoined = joined === receiver ? ngo : receiver;
+      assert.equal(event.venue, payload.venue);
+      assert.equal((await call('/events/' + event.id, 200)).data.venue, undefined);
+      assert.equal((await call('/events/' + event.id, 200, { cookie: unjoined.cookie })).data.venue, undefined);
       const eventCard = (await call('/events', 200, { cookie: joined.cookie })).data.find(item => item.id === event.id);
       assert.equal(eventCard.joined, true);
       assert.equal(eventCard.organiserName, organiser.name);
       assert.equal(eventCard.participants, undefined);
+      assert.equal(eventCard.venue, payload.venue);
       await call('/events/joined', 401);
       assert.ok((await call('/events/joined', 200, { cookie: joined.cookie })).data.some(item => item.id === event.id && item.joined));
       await call('/events/' + event.id + '/join', 409, { method: 'POST', cookie: joined.cookie });
@@ -554,8 +576,11 @@ test('Grably with MySQL and MongoDB', { timeout: 90000 }, async t => {
         { method: 'POST', cookie: joined.cookie, body: { userId: organiser.id } })));
       assert.deepEqual(duplicateJoins.map(result => result.status).sort(), [200, 409]);
       assert.deepEqual((await Event.findById(duplicate.id)).participants, [joined.id]);
-      await call('/events/' + event.id, 200, { method: 'PATCH', cookie: organiser.cookie, body: { ...payload, maxSeats: 2 } });
+      await call('/events/' + event.id, 200, { method: 'PATCH', cookie: organiser.cookie, body: { ...payload, venue: 'Updated private venue' } });
       assert.ok((await call('/account/notifications', 200, { cookie: joined.cookie })).data.items.some(item => item.message.endsWith('was updated.')));
+      assert.equal((await call('/events/' + event.id, 200, { cookie: joined.cookie })).data.venue, 'Updated private venue');
+      await Event.updateOne({ _id: event.id }, { $unset: { venue: 1 } });
+      assert.equal((await call('/events/' + event.id, 200, { cookie: joined.cookie })).data.venue, undefined);
       const cancelled = (await call('/events', 201, { method: 'POST', cookie: organiser.cookie, body: payload })).data;
       await call('/events/' + cancelled.id + '/join', 200, { method: 'POST', cookie: joined.cookie });
       await call('/events/' + cancelled.id, 204, { method: 'DELETE', cookie: organiser.cookie });
@@ -590,7 +615,7 @@ test('Grably with MySQL and MongoDB', { timeout: 90000 }, async t => {
       const fresh = await call('/auth/login', 200, { method: 'POST', body: { email: donor.email, password } });
       const afterLogin = socket(fresh.headers.get('set-cookie').split(';')[0]);
       await connectSocket(afterLogin);
-      assert.equal((await afterLogin.timeout(3000).emitWithAck('chat:join', { requestId: request.id })).messages.length, 1);
+      assert.equal((await afterLogin.timeout(3000).emitWithAck('chat:join', { requestId: chatRequestId })).messages.length, 1);
       assert.equal((await call('/events/' + persistedEvent, 200)).data.id, persistedEvent);
       await call('/auth/me', 200, { cookie: donor.cookie });
       const ownLots = (await call('/listings/mine', 200, { cookie: donor.cookie })).data;
@@ -605,13 +630,13 @@ test('Grably with MySQL and MongoDB', { timeout: 90000 }, async t => {
       assert.equal((await call('/account/saved', 200, { cookie: receiver.cookie })).data.find(item => item.id === expired.listingId).status, 'expired');
       assert.ok((await call('/account/notifications', 200, { cookie: receiver.cookie })).data.items.some(item => item.message.includes('Saved listing expired')));
       assert.deepEqual((await call('/impact', 200)).data, impact);
-      assert.equal(await Message.countDocuments({ requestId: request.id }), 1);
+      assert.equal(await Message.countDocuments({ requestId: chatRequestId }), 1);
     });
     await t.test('role matrix permits customer workflows and restricts administration', async () => {
       const publishers = [donor, receiver, organiser];
       const customers = [...publishers, ngo];
       const eventFields = {
-        name: prefix + ' role check event', description: 'Isolated role fixture', area: 'Sector 17',
+        name: prefix + ' role check event', description: 'Isolated role fixture', area: 'Sector 17', venue: 'Role fixture venue',
         startsAt: new Date(Date.now() + 3600000).toISOString(), endsAt: new Date(Date.now() + 7200000).toISOString(), maxSeats: 10,
       };
       const event = (await call('/events', 201, { method: 'POST', cookie: organiser.cookie, body: eventFields })).data;
@@ -691,7 +716,7 @@ test('Grably with MySQL and MongoDB', { timeout: 90000 }, async t => {
       assert.deepEqual((await call(search + '&excludeDemo=1', 200)).data.listings, []);
 
       const exampleEvent = (await call('/events', 201, { method: 'POST', cookie: organiser.cookie, body: {
-        name: prefix + ' demo event', description: 'Isolated event fixture', area: 'Sector 17',
+        name: prefix + ' demo event', description: 'Isolated event fixture', area: 'Sector 17', venue: 'Demo fixture venue',
         startsAt: new Date(Date.now() + 3600000).toISOString(),
         endsAt: new Date(Date.now() + 7200000).toISOString(), maxSeats: 5,
       } })).data;
@@ -701,6 +726,7 @@ test('Grably with MySQL and MongoDB', { timeout: 90000 }, async t => {
 
       // This listing was collected earlier in the same isolated run.
       await Listing.updateOne({ _id: lot.id }, { $set: { demo: true } });
+      await mysqlConnection.execute('UPDATE orders SET demo=TRUE WHERE listing_id=?', [lot.id]);
       const all = (await call('/impact', 200)).data;
       const live = (await call('/impact?excludeDemo=1', 200)).data;
       assert.equal(live.totalListings, all.totalListings - 2);
@@ -756,6 +782,91 @@ test('Grably with MySQL and MongoDB', { timeout: 90000 }, async t => {
       assert.deepEqual(after.animalShelters, {
         donations: 1, completedCollections: 1, quantities: [{ unit: 'packets', quantity: 3 }],
       });
+    });
+
+    await t.test('pending terms, concurrent approval, and agreed order snapshot', async () => {
+      const fields = formFields({ name: prefix + ' protected sale', unit: 'pieces', quantity: 3, type: 'sale', price: 65 });
+      const sale = (await call('/listings', 201, { method: 'POST', cookie: donor.cookie, body: photoForm(fields) })).data;
+      const first = (await call('/requests', 201, { method: 'POST', cookie: receiver.cookie, body: { listingId: sale.id } })).data;
+      for (const change of [{ price: 95 }, { quantity: 1 }, { name: 'Different food' },
+        { pickupAddress: 'Different private fixture address' }, { ingredients: 'Different ingredients' }]) {
+        const blocked = await call('/listings/' + sale.id, 409, {
+          method: 'PATCH', cookie: donor.cookie, body: photoForm({ ...fields, ...change }, null),
+        });
+        assert.match(blocked.data.message, /Reject pending requests/);
+      }
+      await call('/listings/' + sale.id, 200, { method: 'PATCH', cookie: donor.cookie, body: photoForm(fields, null) });
+      await call('/requests/' + first.id + '/reject', 200, { method: 'POST', cookie: donor.cookie });
+      await call('/listings/' + sale.id, 200, { method: 'PATCH', cookie: donor.cookie, body: photoForm({ ...fields, price: 75 }, null) });
+      await call('/requests', 409, { method: 'POST', cookie: ngo.cookie, body: { listingId: sale.id, listingUpdatedAt: sale.updatedAt } });
+      const next = (await call('/requests', 201, { method: 'POST', cookie: ngo.cookie, body: { listingId: sale.id } })).data;
+      const raced = await Promise.all([
+        call('/listings/' + sale.id, 409, { method: 'PATCH', cookie: donor.cookie, body: photoForm({ ...fields, price: 95 }, null) }),
+        call('/requests/' + next.id + '/approve', 200, { method: 'POST', cookie: donor.cookie }),
+      ]);
+      assert.equal(raced[1].data.status, 'approved');
+      const [[snapshot]] = await mysqlConnection.execute('SELECT quantity, unit, price, listing_type, audience, demo FROM orders WHERE request_id=?', [next.id]);
+      assert.deepEqual({ ...snapshot, quantity: Number(snapshot.quantity), price: Number(snapshot.price) },
+        { quantity: 3, unit: 'pieces', price: 75, listing_type: 'sale', audience: 'people', demo: 0 });
+      await call('/requests/' + next.id + '/collect', 200, { method: 'POST', cookie: ngo.cookie });
+    });
+
+    await t.test('whole count units, decimal measurements and unchanged legacy quantities', async () => {
+      for (const unit of ['pieces', 'packets', 'items', 'servings']) {
+        await call('/listings', 400, { method: 'POST', cookie: donor.cookie, body: photoForm(formFields({ unit, quantity: 1.5 })) });
+      }
+      for (const unit of ['g', 'kg', 'ml', 'L']) {
+        const { data } = await call('/listings', 201, { method: 'POST', cookie: donor.cookie, body: photoForm(formFields({ unit, quantity: 1.5 })) });
+        assert.equal(data.quantity, 1.5);
+      }
+      const fields = formFields({ unit: 'pieces', quantity: 2 });
+      const { data } = await call('/listings', 201, { method: 'POST', cookie: donor.cookie, body: photoForm(fields) });
+      await Listing.updateOne({ _id: data.id }, { $set: { quantity: 1.5 } });
+      await call('/listings/' + data.id, 200, { method: 'PATCH', cookie: donor.cookie, body: photoForm({ ...fields, quantity: 1.5 }, null) });
+      await call('/listings/' + data.id, 400, { method: 'PATCH', cookie: donor.cookie, body: photoForm({ ...fields, quantity: 2.5 }, null) });
+    });
+
+    await t.test('concurrent report actions resolve a report exactly once', async () => {
+      const { data: item } = await call('/listings', 201, { method: 'POST', cookie: donor.cookie, body: photoForm(formFields()) });
+      const { data: report } = await call('/account/reports', 201, {
+        method: 'POST', cookie: receiver.cookie, body: { listingId: item.id, reason: 'misleading' },
+      });
+      const results = await Promise.all(['dismiss', 'remove'].map(action =>
+        call('/account/reports/' + report.id, undefined, { method: 'PATCH', cookie: admin, body: { action } })));
+      assert.deepEqual(results.map(result => result.status).sort(), [204, 409]);
+      await call('/account/reports/' + report.id, 409, { method: 'PATCH', cookie: admin, body: { action: 'dismiss' } });
+      const winner = results[0].status === 204 ? 'dismissed' : 'removed';
+      assert.equal((await call('/account/reports', 200, { cookie: admin })).data.find(row => row.id === report.id).status, winner);
+      await call('/listings/' + item.id, winner === 'dismissed' ? 200 : 404);
+    });
+
+    await t.test('startup repairs flagged orders and backfills only known historical classifications', async () => {
+      const { data: historical } = await call('/listings', 201, {
+        method: 'POST', cookie: donor.cookie, body: photoForm(formFields({ type: 'sale', price: 21, unit: 'kg' })),
+      });
+      const { data: orphan } = await call('/listings', 201, { method: 'POST', cookie: donor.cookie, body: photoForm(formFields()) });
+      for (const item of [historical, orphan]) {
+        const { data: row } = await call('/requests', 201, { method: 'POST', cookie: receiver.cookie, body: { listingId: item.id } });
+        await call('/requests/' + row.id + '/approve', 200, { method: 'POST', cookie: donor.cookie });
+        await call('/requests/' + row.id + '/collect', 200, { method: 'POST', cookie: receiver.cookie });
+      }
+      const before = (await call('/impact', 200)).data;
+      await mysqlConnection.execute('UPDATE orders SET audience=NULL, listing_type=NULL, demo=NULL, price=NULL, needs_sync=TRUE WHERE listing_id IN (?,?)',
+        [historical.id, orphan.id]);
+      await Listing.updateOne({ _id: historical.id }, { $set: { status: 'reserved' } });
+      await Listing.deleteOne({ _id: orphan.id });
+      for (const client of sockets) client.disconnect();
+      await stopServer(server);
+      server = startServer(scratch, adminEmail);
+      base = await server.ready;
+      const [[known]] = await mysqlConnection.execute('SELECT audience, listing_type, demo, price, needs_sync FROM orders WHERE listing_id=?', [historical.id]);
+      assert.deepEqual(known, { audience: 'people', listing_type: 'sale', demo: 0, price: null, needs_sync: 0 });
+      assert.equal((await Listing.findById(historical.id)).status, 'collected');
+      const after = (await call('/impact', 200)).data;
+      assert.equal(after.completedCollections, before.completedCollections - 1);
+      assert.equal(after.unresolvedCollections, before.unresolvedCollections + 1);
+      assert.equal(after.completedSales, before.completedSales);
+      assert.equal((await call('/impact?excludeDemo=1', 200)).data.unresolvedCollections, after.unresolvedCollections);
     });
   } finally {
     for (const client of sockets) client.disconnect();

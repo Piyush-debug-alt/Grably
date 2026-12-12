@@ -65,6 +65,7 @@ CREATE TABLE IF NOT EXISTS requests (
   owner_id INT UNSIGNED NOT NULL,
   receiver_id INT UNSIGNED NOT NULL,
   listing_name VARCHAR(100) NOT NULL,
+  terms_hash CHAR(64) DEFAULT NULL,
   status ENUM('pending','approved','rejected','collected','expired','cancelled') NOT NULL DEFAULT 'pending',
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   UNIQUE (listing_id, receiver_id),
@@ -80,9 +81,15 @@ CREATE TABLE IF NOT EXISTS orders (
   listing_id CHAR(24) NOT NULL UNIQUE,
   quantity DECIMAL(10,2) NOT NULL,
   unit VARCHAR(16) NOT NULL,
+  price DECIMAL(10,2) DEFAULT NULL,
+  listing_type ENUM('donation','sale') DEFAULT NULL,
+  audience ENUM('people','animal_shelters') DEFAULT NULL,
+  demo BOOLEAN DEFAULT NULL,
+  needs_sync BOOLEAN NOT NULL DEFAULT TRUE,
   status ENUM('approved','collected','expired','cancelled') NOT NULL DEFAULT 'approved',
   approved_at TIMESTAMP NULL DEFAULT NULL,
   collected_at TIMESTAMP NULL,
   INDEX (status),
+  INDEX orders_needing_sync (needs_sync, id),
   FOREIGN KEY (request_id) REFERENCES requests(id)
 ) ENGINE=InnoDB;

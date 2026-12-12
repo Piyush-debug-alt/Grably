@@ -1,10 +1,10 @@
 const express = require('express');
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const { createHmac, randomUUID } = require('node:crypto');
+const { createHash, createHmac, randomUUID } = require('node:crypto');
 const multer = require('multer');
 const cloudinary = require('cloudinary').v2;
-const { Listing, Event, categories, units } = require('./models');
+const { Listing, Event, categories, units, countUnits } = require('./models');
 const { sql, transaction, lockListing, cache } = require('./database');
 const { authenticate, listingOwner } = require('./auth');
 const { fail, text, number, date, mongoId } = require('./validation');
@@ -33,6 +33,22 @@ function publicListing(item) {
 
 function requireFutureExpiry(expiresAt) {
   if (expiresAt <= new Date()) fail(400, 'Expiry must be in the future.');
+}
+
+function requireWholeQuantity(fields, existing) {
+  if (fields.unit === existing?.unit && fields.quantity === existing.quantity) return;
+  if (countUnits.includes(fields.unit) && !Number.isInteger(fields.quantity)) {
+    fail(400, 'Enter a whole number for ' + fields.unit + '.');
+  }
+}
+
+function listingTerms(item) {
+  const fields = ['name', 'category', 'description', 'type', 'quantity', 'unit', 'price', 'foodCondition',
+    'intendedAnimals', 'ingredients', 'diet', 'allergens', 'storage', 'preparedAt', 'expiresAt',
+    'area', 'pickupAddress', 'pickupWindow', 'imageKey'];
+  const values = fields.map(field => item[field] ?? '');
+  values.push(item.audience || 'people', item.pickupPoint?.lat ?? '', item.pickupPoint?.lng ?? '');
+  return createHash('sha256').update(JSON.stringify(values)).digest('hex');
 }
 
 function listingFields(input) {
@@ -288,6 +304,7 @@ router.get('/:id', async (req, res) => {
 
 router.post('/', authenticate, listingOwner, upload, async (req, res) => {
   const fields = listingFields(req.body || {});
+  requireWholeQuantity(fields);
   const pickupPoint = readPickupPoint(req.body);
   let eventId;
   if (req.body.eventId) {
@@ -331,18 +348,24 @@ router.patch('/:id', authenticate, listingOwner, upload, async (req, res) => {
   try {
     listing = await transaction(async connection => {
       await lockListing(connection, id);
-      const item = await Listing.findById(id).select('+imageKey');
+      const item = await Listing.findById(id).select('+imageKey +pickupAddress +pickupPoint');
       if (!item || item.ownerId !== req.user.id) fail(404, 'Listing not found.');
       if ((item.audience || 'people') !== fields.audience) fail(400, 'The donation audience cannot change after publishing.');
       const [order] = await sql('SELECT id FROM orders WHERE listing_id=?', [id], connection);
       if (order || item.status !== 'available' || item.expiresAt <= new Date()) fail(409, 'This listing can no longer be edited.');
       if (item.eventId && fields.type !== 'donation') fail(400, 'Event leftovers must be donated.');
       requireFutureExpiry(fields.expiresAt);
+      requireWholeQuantity(fields, item);
       oldKey = item.imageKey;
+      const originalTerms = listingTerms(item);
       item.set({ ...fields, ...photo });
       if (pickupPoint) {
         item.pickupPoint = pickupPoint;
         item.location = approximateLocation(pickupPoint);
+      }
+      if (originalTerms !== listingTerms(item)) {
+        const [pending] = await sql("SELECT id FROM requests WHERE listing_id=? AND status='pending' LIMIT 1", [id], connection);
+        if (pending) fail(409, 'Reject pending requests in Incoming Requests before changing the listing details.');
       }
       return item.save();
     });
@@ -359,7 +382,7 @@ router.patch('/:id', authenticate, listingOwner, upload, async (req, res) => {
   res.json(publicListing(listing));
 });
 
-async function withdraw(id, user) {
+async function withdraw(id, user, reportId) {
   let mediaKey;
   await transaction(async connection => {
     await lockListing(connection, id);
@@ -367,6 +390,11 @@ async function withdraw(id, user) {
     if (!item || (user.role !== 'admin' && item.ownerId !== user.id)) fail(404, 'Listing not found.');
     const [order] = await sql('SELECT status FROM orders WHERE listing_id=?', [id], connection);
     if (user.role !== 'admin' && order && order.status === 'approved') fail(409, 'An approved request is active.');
+    if (user.role === 'admin' && reportId) {
+      const report = await sql("UPDATE listing_reports SET status='removed' WHERE id=? AND listing_id=? AND status='open'",
+        [reportId, id], connection);
+      if (!report.affectedRows) fail(409, 'This report was already resolved.');
+    }
     item.status = 'withdrawn';
     if (user.role === 'admin') {
       item.mediaHidden = true;
@@ -374,8 +402,11 @@ async function withdraw(id, user) {
       if (!item.imageKey) item.mediaRemoved = true;
     }
     await item.save();
-    await sql("UPDATE orders SET status='cancelled' WHERE listing_id=? AND status='approved'", [id], connection);
+    await sql("UPDATE orders SET status='cancelled', needs_sync=FALSE WHERE listing_id=? AND status='approved'", [id], connection);
     await sql("UPDATE requests SET status='cancelled' WHERE listing_id=? AND status IN ('pending','approved')", [id], connection);
+    if (user.role === 'admin') {
+      await sql("UPDATE listing_reports SET status='removed' WHERE listing_id=? AND status='open'", [id], connection);
+    }
   });
   await invalidate(id);
   await cache(client => client.del('grably:listing:expiry:' + id));
@@ -394,4 +425,4 @@ router.delete('/:id', authenticate, listingOwner, async (req, res) => {
   res.status(204).end();
 });
 
-module.exports = { router, publicListing, withdraw, invalidate, localMedia, mediaFolder };
+module.exports = { router, publicListing, listingTerms, withdraw, invalidate, localMedia, mediaFolder };

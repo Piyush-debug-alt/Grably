@@ -8,33 +8,45 @@ const { mongoId } = require('./validation');
 const admin = express.Router();
 admin.use(authenticate, allow('admin'));
 
+async function backfillOrderClassifications() {
+  let cursor = 0;
+  while (true) {
+    const orders = await sql('SELECT id, listing_id FROM orders WHERE id>? AND (audience IS NULL OR listing_type IS NULL OR demo IS NULL) ORDER BY id LIMIT 100', [cursor]);
+    if (!orders.length) return;
+    cursor = orders.at(-1).id;
+    const listings = await Listing.find({ _id: { $in: orders.map(order => order.listing_id) } }).select('type audience demo').lean();
+    const byId = new Map(listings.map(item => [String(item._id), item]));
+    for (const order of orders) {
+      const item = byId.get(order.listing_id);
+      if (!item) continue;
+      await sql(`UPDATE orders SET audience=COALESCE(audience, ?), listing_type=COALESCE(listing_type, ?), demo=COALESCE(demo, ?)
+        WHERE id=?`, [item.audience || 'people', item.type, item.demo === true, order.id]);
+    }
+  }
+}
+
 async function stats(excludeDemo = false) {
   const filters = excludeDemo ? { demo: { $ne: true } } : {};
   const [listings, orders, events] = await Promise.all([
     Listing.aggregate([{ $match: filters }, { $group: {
       _id: { type: '$type', audience: { $ifNull: ['$audience', 'people'] } }, count: { $sum: 1 },
     } }]),
-    sql("SELECT listing_id, unit, quantity FROM orders WHERE status='collected'"),
+    sql("SELECT audience, listing_type, demo, unit, quantity FROM orders WHERE status='collected'" +
+      (excludeDemo ? ' AND (demo=FALSE OR demo IS NULL)' : '')),
     Event.countDocuments(filters),
   ]);
   const count = (type, audience) => listings.find(row => row._id.type === type && row._id.audience === audience)?.count || 0;
   const donations = count('donation', 'people');
   const sales = count('sale', 'people');
-  // A collected SQL order counts once. Its Mongo listing retains its original type.
-  const collectedListings = await Listing.find({ ...filters, _id: { $in: orders.map(order => order.listing_id) } }).select('type audience').lean();
-  const shelterIds = new Set(collectedListings.filter(item => item.audience === 'animal_shelters').map(item => String(item._id)));
-  let completed = orders;
-  if (excludeDemo) {
-    const listingIds = new Set(collectedListings.map(item => String(item._id)));
-    completed = orders.filter(order => listingIds.has(order.listing_id));
-  }
-  const shelterOrders = completed.filter(order => shelterIds.has(order.listing_id));
-  const peopleOrders = completed.filter(order => !shelterIds.has(order.listing_id));
+  const classified = orders.filter(order => order.audience && order.listing_type && order.demo != null);
+  const shelterOrders = classified.filter(order => order.audience === 'animal_shelters');
+  const peopleOrders = classified.filter(order => order.audience === 'people');
   return {
     totalListings: donations + sales, donations, sales, completedCollections: peopleOrders.length,
     completedOrders: peopleOrders.length, totalEvents: events,
-    completedDonations: collectedListings.filter(item => item.type === 'donation' && item.audience !== 'animal_shelters').length,
-    completedSales: collectedListings.filter(item => item.type === 'sale').length,
+    completedDonations: peopleOrders.filter(item => item.listing_type === 'donation').length,
+    completedSales: peopleOrders.filter(item => item.listing_type === 'sale').length,
+    unresolvedCollections: orders.length - classified.length,
     quantities: quantities(peopleOrders),
     animalShelters: { donations: count('donation', 'animal_shelters'), completedCollections: shelterOrders.length, quantities: quantities(shelterOrders) },
   };
@@ -62,7 +74,6 @@ admin.get('/listings', async (req, res) => {
 admin.delete('/listings/:id', async (req, res) => {
   const id = mongoId(req.params.id);
   await withdraw(id, req.user);
-  await sql("UPDATE listing_reports SET status='removed' WHERE listing_id=? AND status='open'", [id]);
   res.status(204).end();
 });
 admin.get('/stats', async (req, res) => {
@@ -78,4 +89,4 @@ admin.get('/stats', async (req, res) => {
     reportedListings: Number(reports.listings), openReports: Number(reports.pending), upcomingEvents: upcoming });
 });
 
-module.exports = { admin, impact };
+module.exports = { admin, impact, backfillOrderClassifications };

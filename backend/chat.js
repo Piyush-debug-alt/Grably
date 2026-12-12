@@ -1,7 +1,7 @@
 const { Server } = require('socket.io');
 const { Message } = require('./models');
 const { customerRoles, userFromCookie, requireActiveSession } = require('./auth');
-const { requestParticipant } = require('./requests');
+const { requestParticipant, conversationOpen, withOpenConversation } = require('./requests');
 const { fail, text } = require('./validation');
 const { sql } = require('./database');
 
@@ -54,7 +54,7 @@ function attachChat(server, origins, app) {
         const incoming = request.owner_id === user.id;
         const [other] = await sql('SELECT name FROM users WHERE id=?', [incoming ? request.receiver_id : request.owner_id]);
         reply({ ok: true, messages: history.reverse().map(chatMessage),
-          conversation: { name: request.listing_name, partner: other?.name, incoming } });
+          conversation: { name: request.listing_name, partner: other?.name, incoming, closed: !await conversationOpen(request) } });
       } catch (error) {
         reply({ ok: false, message: error.status ? error.message : 'Could not load chat.' });
       } finally {
@@ -64,20 +64,20 @@ function attachChat(server, origins, app) {
     socket.on('chat:send', async (input, reply) => {
       if (typeof reply !== 'function') return;
       try {
-        const request = await requestParticipant(input?.requestId, user.id);
-        await requireActiveSession(user);
-        const room = 'request:' + request.id;
-        if (!socket.connected || !socket.rooms.has(room)) fail(403, 'Open the request chat before sending a message.');
-        const message = await Message.create({
-          requestId: request.id, listingId: request.listing_id, senderId: user.id,
-          receiverId: request.owner_id === user.id ? request.receiver_id : request.owner_id,
-          text: text(input.text, 'Message', 800),
+        const message = await withOpenConversation(input?.requestId, user.id, async (request, connection) => {
+          await requireActiveSession(user, connection);
+          if (!socket.connected || !socket.rooms.has('request:' + request.id)) fail(403, 'Open the request chat before sending a message.');
+          return Message.create({
+            requestId: request.id, listingId: request.listing_id, senderId: user.id,
+            receiverId: request.owner_id === user.id ? request.receiver_id : request.owner_id,
+            text: text(input.text, 'Message', 800),
+          });
         });
         // Only participant sockets that opened this conversation receive the message.
-        io.to(room).emit('chat:message', chatMessage(message));
+        io.to('request:' + message.requestId).emit('chat:message', chatMessage(message));
         reply({ ok: true });
       } catch (error) {
-        reply({ ok: false, message: error.status ? error.message : 'Could not send message.' });
+        reply({ ok: false, closed: error.status === 409, message: error.status ? error.message : 'Could not send message.' });
       }
     });
   });

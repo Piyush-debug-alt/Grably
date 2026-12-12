@@ -116,6 +116,7 @@ export function EventDetails() {
       </div>
       <dl className="event-facts">
         <div><dt>Area</dt><dd>{event.area}</dd></div>
+        {(ownsEvent || event.joined) && <div><dt>Venue</dt><dd>{event.venue || 'No detailed venue was provided.'}</dd></div>}
         <div><dt>When</dt><dd>{formatDate(event.startsAt)} to {formatDate(event.endsAt)}</dd></div>
         <div><dt>Seats</dt><dd>{event.cancelled ? 'Cancelled' : event.remainingSeats + ' of ' + event.maxSeats + ' seats available'}</dd></div>
         <div><dt>Status</dt><dd>{status}</dd></div>
@@ -142,6 +143,7 @@ function EventForm({ item }) {
     event.preventDefault();
     if (busy) return;
     const input = Object.fromEntries(new FormData(event.currentTarget));
+    if (item && !input.venue.trim()) delete input.venue;
     setError('');
     setBusy(true);
     try {
@@ -163,6 +165,8 @@ function EventForm({ item }) {
       <label>Event name<input name="name" maxLength="100" required defaultValue={item?.name} /></label>
       <label>Description<textarea name="description" maxLength="1000" required defaultValue={item?.description} rows="3" /></label>
       <label>Approximate location<input name="area" maxLength="100" required defaultValue={item?.area} /></label>
+      <label>Detailed venue address<input name="venue" maxLength="250" required={!item || !!item.venue} defaultValue={item?.venue} />
+        <small className="muted">Shared with joined participants. Keep the detailed address out of the public description and locality.</small></label>
       <div className="fields two event-times">
         <label>Starts at<input name="startsAt" type="datetime-local" required defaultValue={localDate(item?.startsAt)} /></label>
         <label>Ends at<input name="endsAt" type="datetime-local" required defaultValue={localDate(item?.endsAt)} /></label>
@@ -207,6 +211,7 @@ function Stats({ data }) {
       <p>{data.animalShelters.donations} listings · {data.animalShelters.completedCollections} completed collections</p>
       <ul>{data.animalShelters.quantities.map(item => <li key={item.unit}>{item.quantity} {item.unit} collected for shelters</li>)}</ul>
     </section>}
+    {data.unresolvedCollections > 0 && <p className="muted">Historical collections with unresolved classification: {data.unresolvedCollections}. Their quantities are excluded from the totals.</p>}
   </>;
 }
 
@@ -219,7 +224,8 @@ function AdminStats({ data }) {
   const groups = [
     ['Platform activity', [['Total users', data.totalUsers], ['Active listings', data.activeListings],
       ['Total listings', data.totalListings + (data.animalShelters?.donations || 0)],
-      ['Completed collections', data.completedCollections + (data.animalShelters?.completedCollections || 0)]]],
+      ['Completed collections', data.completedCollections + (data.animalShelters?.completedCollections || 0) + (data.unresolvedCollections || 0)],
+      ['Unresolved historical collections', data.unresolvedCollections]]],
     ['Food sharing', [['Donation listings', data.donations], ['Sale listings', data.sales],
       ['Completed collections', data.completedCollections], ['Completed donations', data.completedDonations], ['Completed surplus sales', data.completedSales]]],
     ['Moderation', [['Reported listings', data.reportedListings], ['Open reports', data.openReports]]],

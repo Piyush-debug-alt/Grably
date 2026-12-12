@@ -8,11 +8,13 @@ const router = express.Router();
 const organisers = allow('organiser');
 
 function publicEvent(item, userId) {
+  const joined = item.participants.includes(userId);
   return {
     id: String(item._id), organiserId: item.organiserId, organiserName: item.organiserName, name: item.name, description: item.description,
     area: item.area, startsAt: item.startsAt, endsAt: item.endsAt, maxSeats: item.maxSeats,
     remainingSeats: item.maxSeats - item.participants.length, cancelled: item.cancelled,
-    joined: item.participants.includes(userId), joinedCount: item.participants.length,
+    joined, joinedCount: item.participants.length,
+    ...(userId != null && (userId === item.organiserId || joined) ? { venue: item.venue } : {}),
   };
 }
 
@@ -25,6 +27,7 @@ function eventFields(body) {
   return {
     name: text(body.name, 'Event name', 100), description: text(body.description, 'Description', 1000),
     area: text(body.area, 'Area', 100), startsAt, endsAt, maxSeats,
+    ...(body.venue === undefined ? {} : { venue: text(body.venue, 'Venue address', 250) }),
   };
 }
 
@@ -80,7 +83,9 @@ async function notifyParticipants(item, action) {
 }
 
 router.post('/', authenticate, organisers, async (req, res) => {
-  const item = await Event.create({ ...eventFields(req.body || {}), organiserId: req.user.id, organiserName: req.user.name });
+  const fields = eventFields(req.body || {});
+  if (!fields.venue) fail(400, 'Enter a venue address.');
+  const item = await Event.create({ ...fields, organiserId: req.user.id, organiserName: req.user.name });
   res.status(201).json(publicEvent(item, req.user.id));
 });
 
@@ -92,7 +97,8 @@ router.patch('/:id', authenticate, organisers, async (req, res) => {
   }, { $set: fields }, { new: false, runValidators: true });
   if (!item) fail(409, 'This event cannot be edited, or the seat limit is below the number already joined.');
   const changed = item.area !== fields.area || item.name !== fields.name || item.description !== fields.description ||
-    +item.startsAt !== +fields.startsAt || +item.endsAt !== +fields.endsAt || item.maxSeats !== fields.maxSeats;
+    +item.startsAt !== +fields.startsAt || +item.endsAt !== +fields.endsAt || item.maxSeats !== fields.maxSeats ||
+    (fields.venue !== undefined && item.venue !== fields.venue);
   if (changed) await notifyParticipants(item, 'updated');
   res.json(publicEvent(await Event.findById(item.id), req.user.id));
 });

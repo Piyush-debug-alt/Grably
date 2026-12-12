@@ -39,7 +39,9 @@ export function Profile() {
   return <section className="panel narrow">
     <Link to="/activity" className="back-link">Back to activity</Link>
     <span className="avatar" aria-hidden="true">{data.name.split(' ').map(word => word[0]).slice(0, 2).join('')}</span>
-    <h1>My profile</h1><p className="muted">{data.email} · {roleNames[data.role]}</p>
+    <h1>My profile</h1><p className="muted">{data.email} · {data.role === 'ngo'
+      ? (data.ngoType === 'animal_shelter' ? 'Animal Shelter' : 'Food Relief NGO') + ' (self-declared)'
+      : roleNames[data.role]}</p>
     <form className="fields" onSubmit={save}>
       <label>Display name<input name="name" maxLength="80" defaultValue={data.name} required /></label>
       {['donor', 'ngo', 'organiser'].includes(data.role) && <label>Organisation or business<input name="organisation" maxLength="100" defaultValue={data.organisation} /></label>}
@@ -552,13 +554,14 @@ function CollectionHistory({ items, to }) {
 }
 
 function Contributions({ completed }) {
-  const people = (completed || []).filter(item => item.listing?.audience !== 'animal_shelters');
+  const people = (completed || []).filter(item => item.listing?.audience === 'people');
   const shelters = (completed || []).filter(item => item.listing?.audience === 'animal_shelters');
   return <section className="dashboard-section">
     <h2>Personal impact</h2>
     {completed?.length === 0 && <p>Food totals appear after your first completed collection.</p>}
     {people.length > 0 && <CollectionTotals items={people} label="Food for people" />}
     {shelters.length > 0 && <CollectionTotals items={shelters} label="Food for animal shelters" />}
+    {completed?.length > people.length + shelters.length && <p className="muted">Some historical collections could not be classified and are excluded from these totals.</p>}
   </section>;
 }
 

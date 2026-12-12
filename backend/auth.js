@@ -160,9 +160,9 @@ async function setupAdmin() {
 const listingOwner = allow('donor', 'receiver', 'organiser');
 const customer = allow(...customerRoles);
 
-async function requireActiveSession(user) {
+async function requireActiveSession(user, connection) {
   if (user.sessionExpiresAt <= Date.now()) fail(401, 'Sign in again.');
-  const [revoked] = await sql('SELECT 1 FROM revoked_sessions WHERE token_hash=?', [user.sessionKey]);
+  const [revoked] = await sql('SELECT 1 FROM revoked_sessions WHERE token_hash=?', [user.sessionKey], connection);
   if (revoked) fail(401, 'Sign in again.');
 }
 

@@ -2,6 +2,7 @@ const { Schema, model } = require('mongoose');
 
 const categories = ['Cooked food', 'Groceries', 'Produce', 'Bakery', 'Other'];
 const units = ['g', 'kg', 'ml', 'L', 'pieces', 'packets', 'items', 'servings'];
+const countUnits = ['pieces', 'packets', 'items', 'servings'];
 
 function requiresPhoto() {
   return !this.demo;
@@ -61,6 +62,7 @@ const eventSchema = new Schema({
   name: { type: String, required: true, maxlength: 100 },
   description: { type: String, required: true, maxlength: 1000 },
   area: { type: String, required: true, maxlength: 100 },
+  venue: { type: String, maxlength: 250 },
   startsAt: { type: Date, required: true, index: true },
   endsAt: { type: Date, required: true },
   maxSeats: { type: Number, required: true, min: 1, max: 10000 },
@@ -81,4 +83,4 @@ const Listing = model('Listing', listingSchema);
 const Event = model('Event', eventSchema);
 const Message = model('Message', messageSchema);
 
-module.exports = { Listing, Event, Message, categories, units };
+module.exports = { Listing, Event, Message, categories, units, countUnits };

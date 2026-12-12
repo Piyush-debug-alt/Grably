@@ -6,7 +6,7 @@ import { api, categories, units, owners, receivers, localDate, formatDate, money
 import { demoAreaLocations } from './demoData';
 import { ConfirmButton, SaveButton, useAuth } from './auth';
 import { CategoryIcon, Icon } from './Icons';
-import { CATEGORIES, UNITS } from './constants/listingOptions';
+import { CATEGORIES, UNITS, countUnits } from './constants/listingOptions';
 import { Expiry } from './components/ExpiryTimer';
 import { FoodCard, ListingPhoto, publicPoint } from './components/FoodCard';
 
@@ -494,7 +494,7 @@ function ListingPage({ id }) {
   const browseFrom = typeof location.state?.browseFrom === 'string' ? location.state.browseFrom : '';
   const [params] = useSearchParams();
   const largeMap = params.get('view') === 'map';
-  const { data: publicListing, error } = useResource('/listings/' + id);
+  const { data: publicListing, error, reload: reloadListing } = useResource('/listings/' + id);
   const { user } = useAuth();
   const mayRequest = receivers.includes(user?.role);
   const canOwn = owners.includes(user?.role);
@@ -529,9 +529,16 @@ function ListingPage({ id }) {
     setBusy(true);
     setFailure('');
     try {
-      setSubmitted(await api('/requests', { method: 'POST', body: { listingId: id, suitabilityConfirmed } }));
+      setSubmitted(await api('/requests', { method: 'POST', body: { listingId: id, suitabilityConfirmed, listingUpdatedAt: listing.updatedAt } }));
       requests.reload();
-    } catch (error) { setFailure(error.message); requests.reload(); }
+    } catch (error) {
+      setFailure(error.message);
+      if (error.status === 409) {
+        setSuitabilityConfirmed(false);
+        reloadListing();
+      }
+      requests.reload();
+    }
     finally { setBusy(false); }
   }
 
@@ -548,7 +555,7 @@ function ListingPage({ id }) {
   </>;
   else if (!available) actions = <Link className="button secondary" to="/browse">Find available food</Link>;
   else if (!user) actions = <Link className="button" to="/login" state={{ from: url }}>Sign in to request</Link>;
-  else if (shelterDonation && (user.role !== 'ngo' || user.ngoType !== 'animal_shelter')) actions = <p className="muted">Only animal shelter NGOs can request this food.</p>;
+  else if (shelterDonation && (user.role !== 'ngo' || user.ngoType !== 'animal_shelter')) actions = <p className="muted">Only accounts registered as Animal Shelters can request this food.</p>;
   else if (!mayRequest) actions = <p className="muted">This account can browse food and review listings.</p>;
   else if (requests.error) actions = <p role="alert">Could not check your requests. <button className="secondary" onClick={requests.reload}>Retry</button></p>;
   else actions = <>
@@ -745,7 +752,7 @@ function Camera({ preview, setPhoto, existing, locating }) {
       </div>
     </> : <>
       {preview || existing ? <img src={preview || existing} alt={preview ? 'Captured food preview' : 'Current listing photo'} /> :
-        <p className="muted">Use your camera to show the actual food and its condition.</p>}
+        <p className="muted">Use the in-app camera to show the food. Keep private information out of the photograph.</p>}
       <button type="button" className="secondary with-icon" disabled={locating} onClick={() => { setError(''); setReady(false); setOpen(true); }}>
         <Icon name="camera" />{preview ? 'Retake Photo' : existing ? 'Replace photo with camera' : 'Open Camera'}
       </button>
@@ -761,6 +768,9 @@ function ListingEditor({ listing, initialPickup, eventId, initialType = 'donatio
   const [audience, setAudience] = useState(listing?.audience || 'people');
   const shelterDonation = audience === 'animal_shelters';
   const [category, setCategory] = useState(listing?.category || categories[0]);
+  const [unit, setUnit] = useState(listing?.unit || 'servings');
+  const legacyCount = listing?.unit === unit && !Number.isInteger(listing.quantity);
+  const wholeQuantity = countUnits.includes(unit) && !legacyCount;
   const [area, setArea] = useState(listing?.area || (demoMode ? 'Chandigarh' : ''));
   const [photo, setPhoto] = useState(null);
   const [photoUrl, setPhotoUrl] = useState('');
@@ -804,6 +814,13 @@ function ListingEditor({ listing, initialPickup, eventId, initialType = 'donatio
       if (field.required && !field.value.trim()) {
         field.focus();
         setError('Complete the required fields before continuing.');
+        return false;
+      }
+    }
+    if ((step === 0 || step === 3) && countUnits.includes(unit)) {
+      const quantity = Number(values.get('quantity'));
+      if (!Number.isInteger(quantity) && !(legacyCount && quantity === listing.quantity)) {
+        setError('Enter a whole number for ' + unit + '.');
         return false;
       }
     }
@@ -909,8 +926,8 @@ function ListingEditor({ listing, initialPickup, eventId, initialType = 'donatio
             <option value="donation">Donation</option>{!shelterDonation && !eventId && !listing?.eventId && <option value="sale">Sale</option>}</select></label>
           <label hidden={type !== 'sale'}>Total price (INR)<input name="price" type="number" min="0.01" max="100000" step="0.01"
             defaultValue={listing?.price} required={type === 'sale'} disabled={type !== 'sale'} /></label>
-          <label>Quantity <small className="req">Required</small><input name="quantity" type="number" min="0.01" max="100000" step="0.01" defaultValue={listing?.quantity} required /></label>
-          <label>Unit<select name="unit" defaultValue={listing?.unit || 'servings'}>{UNITS.map(unit => <option key={unit.value} value={unit.value}>{unit.label}</option>)}</select></label>
+          <label>Quantity <small className="req">Required</small><input name="quantity" type="number" min={wholeQuantity ? '1' : '0.01'} max="100000" step={wholeQuantity ? '1' : '0.01'} defaultValue={listing?.quantity} required /></label>
+          <label>Unit<select name="unit" value={unit} onChange={event => setUnit(event.target.value)}>{UNITS.map(unit => <option key={unit.value} value={unit.value}>{unit.label}</option>)}</select></label>
         </div>
         {shelterDonation && <div className="fields">
           <label>Ingredients or product label<textarea name="ingredients" maxLength="400" defaultValue={listing?.ingredients} required /></label>
@@ -980,7 +997,7 @@ function ListingEditor({ listing, initialPickup, eventId, initialType = 'donatio
         </div>
         <div className="review-map"><ListingMap listings={mapItem} single /></div>
       </article>}
-      {error && <p className="notice error" role="alert">{error}</p>}
+      {error && <p className="notice error" role="alert">{error}{error.startsWith('Reject pending requests') && <> <Link to="/incoming?status=pending">Open Incoming Requests</Link></>}</p>}
       <div className="actions editor-actions">
         {step > 0 && <button type="button" className="secondary" disabled={busy || locating} onClick={() => move(step - 1)}>Back</button>}
         <button disabled={busy || locating}>{busy ? 'Saving…' : step < 3 ? 'Continue' : listing ? 'Save listing' : 'Publish listing'}</button>

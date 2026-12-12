@@ -1,6 +1,6 @@
 const express = require('express');
 const { Event, Listing } = require('./models');
-const { sql, transaction } = require('./database');
+const { sql, transaction, lockListing } = require('./database');
 const { publicListing, withdraw } = require('./listings');
 const { authenticate, allow, customer } = require('./auth');
 const { fail, text, mongoId, sqlId } = require('./validation');
@@ -114,10 +114,13 @@ router.patch('/reports/:id', admins, async (req, res) => {
   if (!report) fail(404, 'Report not found.');
   if (report.status !== 'open') fail(409, 'This report was already resolved.');
   if (req.body?.action === 'remove') {
-    await withdraw(report.listing_id, req.user);
-    await sql("UPDATE listing_reports SET status='removed' WHERE listing_id=? AND status='open'", [report.listing_id]);
+    await withdraw(report.listing_id, req.user, id);
   } else if (req.body?.action === 'dismiss') {
-    await sql("UPDATE listing_reports SET status='dismissed' WHERE id=? AND status='open'", [id]);
+    await transaction(async connection => {
+      await lockListing(connection, report.listing_id);
+      const result = await sql("UPDATE listing_reports SET status='dismissed' WHERE id=? AND status='open'", [id], connection);
+      if (!result.affectedRows) fail(409, 'This report was already resolved.');
+    });
   } else fail(400, 'Choose a moderation action.');
   res.status(204).end();
 });

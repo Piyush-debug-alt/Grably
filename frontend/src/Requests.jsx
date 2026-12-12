@@ -200,7 +200,7 @@ function RequestCard({ item, incoming, busy, act }) {
         <span className={'request-status status-' + item.status}>{statusNames[item.status]}</span>
       </div>
         <p>{incoming ? 'Requested by ' + item.receiverName : 'Shared by ' + item.ownerName}
-          {listing?.type && <> · <strong>{listing.type === 'sale' ? money(listing.price) : 'Free donation'}</strong></>}
+          {listing?.type && <> · <strong>{listing.type === 'donation' ? 'Free donation' : listing.price == null ? 'Historical price unavailable' : money(listing.price)}</strong></>}
         </p>
         <div className="request-facts muted">
           {quantity != null && unit && <span className="with-icon"><Icon name="box" size={16} />{foodQuantity(quantity, unit)}</span>}
@@ -311,7 +311,9 @@ export function Chat() {
   const local = useResource(demoMode ? '/chat/' + id : null);
   const current = demoMode ? local.data : conversation;
   const history = demoMode ? local.data?.messages || [] : messages;
-  const canSend = demoMode ? !!local.data : ready;
+  const connected = demoMode ? !!local.data : ready;
+  const closed = current?.closed || !!(status && !['pending', 'approved'].includes(status));
+  const canSend = connected && !closed;
   const failure = local.error || error;
 
   useEffect(() => {
@@ -383,6 +385,10 @@ export function Chat() {
     connection.timeout(8000).emit('chat:send', { requestId: id, text: outgoing }, (failure, result) => {
       if (socket.current !== connection) return;
       setSending(false);
+      if (result?.closed) {
+        setConversation(current => ({ ...current, closed: true }));
+        return;
+      }
       if (failure || !result?.ok) return setError(result?.message || 'Could not send the message.');
       setText(current => current === outgoing ? '' : current);
       setError('');
@@ -403,7 +409,7 @@ export function Chat() {
         </p>}
       </div>
     </header>
-    {canSend && item && (status === 'approved' ? <PickupInformation listingId={item.listingId} /> :
+    {connected && item && (!closed && status === 'approved' ? <PickupInformation listingId={item.listingId} /> :
       <p className="chat-pickup-state muted">{status === 'pending' ? 'Pickup details are locked until the listing owner approves the request.' :
         'Private pickup details are unavailable for this request.'}</p>)}
     <div className="chat-log" ref={log} role="log" aria-label="Chat messages" onScroll={event => {
@@ -411,8 +417,8 @@ export function Chat() {
       follow.current = el.scrollHeight - el.clientHeight - el.scrollTop < 48;
     }}>
       {failure && <p className="notice error" role="alert">{failure}</p>}
-      {!canSend && !failure && <p role="status">{demoMode ? 'Loading conversation…' : current ? 'Reconnecting…' : 'Connecting…'}</p>}
-      {canSend && !history.length && <p className="muted">No messages yet.</p>}
+      {!connected && !failure && <p role="status">{demoMode ? 'Loading conversation…' : current ? 'Reconnecting…' : 'Connecting…'}</p>}
+      {connected && !history.length && <p className="muted">No messages yet.</p>}
       {history.map((item, index) => {
         const day = new Date(item.createdAt).toDateString();
         const newDay = !index || new Date(history[index - 1].createdAt).toDateString() !== day;
@@ -424,7 +430,7 @@ export function Chat() {
         </div>;
       })}
     </div>
-    <form className="chat-composer" onSubmit={send}>
+    {closed ? <p className="notice" role="status">This conversation is closed. You can still read its messages.</p> : <form className="chat-composer" onSubmit={send}>
       <textarea rows="2" aria-label="Message" placeholder="Type a message..." maxLength="800" value={text} onChange={event => setText(event.target.value)}
         onKeyDown={event => {
           if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
@@ -436,7 +442,7 @@ export function Chat() {
         <Icon name="send" size={20} />
       </button>
       {sending && <span className="sr-only" role="status">Sending message</span>}
-    </form>
+    </form>}
   </section></div>;
 }
 
