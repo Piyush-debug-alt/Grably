@@ -707,6 +707,56 @@ test('Grably with MySQL and MongoDB', { timeout: 90000 }, async t => {
       assert.equal(live.totalEvents, all.totalEvents - 1);
       assert.equal(live.completedCollections, all.completedCollections - 1);
     });
+
+    await t.test('shelter audience, publishing compatibility, protected pickup and separate impact', async () => {
+      const shelter = await register('shelter', 'ngo', { ngoType: 'animal_shelter' });
+      assert.equal((await call('/auth/me', 200, { cookie: shelter.cookie })).data.ngoType, 'animal_shelter');
+      await mysqlConnection.execute('UPDATE users SET ngo_type=NULL WHERE id=?', [ngo.id]);
+      assert.equal((await call('/auth/me', 200, { cookie: ngo.cookie })).data.ngoType, 'food_relief');
+      for (const unit of ['g', 'kg', 'ml', 'L', 'pieces', 'packets', 'items', 'servings']) {
+        const body = photoForm(formFields({ unit }));
+        body.delete('description');
+        const { data } = await call('/listings', 201, { method: 'POST', cookie: donor.cookie, body });
+        assert.equal(data.unit, unit);
+        assert.equal(data.description, '');
+        assert.equal(data.audience, 'people');
+      }
+      const fields = { audience: 'animal_shelters', name: prefix + ' shelter food', unit: 'packets',
+        ingredients: 'Ingredients from the package label', intendedAnimals: 'For shelter assessment',
+        foodCondition: 'Unopened package', shelterFoodConfirmed: 'yes', pickupLat: 30.711, pickupLng: 76.771,
+        description: '', diet: 'unspecified', allergens: '', storage: '', pickupWindow: '', preparedAt: '' };
+      for (const change of [{ type: 'sale', price: 10 }, { ingredients: '' }, { foodCondition: '' }, { intendedAnimals: '' },
+        { shelterFoodConfirmed: '' }, { expiresAt: new Date(0).toISOString() }, { area: 'Private fixture address' }]) {
+        await call('/listings', 400, { method: 'POST', cookie: donor.cookie, body: photoForm(formFields({ ...fields, ...change })) });
+      }
+      const { data: listing } = await call('/listings', 201, { method: 'POST', cookie: donor.cookie, body: photoForm(formFields(fields)) });
+      assert.equal(listing.price, null);
+      assert.equal(listing.pickupAddress, undefined);
+      assert.equal(listing.pickupPoint, undefined);
+      await call('/listings/' + listing.id, 400, { method: 'PATCH', cookie: donor.cookie, body: photoForm(formFields(), null) });
+      const q = '/listings?q=' + encodeURIComponent(listing.name);
+      assert.deepEqual((await call(q, 200)).data.listings, []);
+      assert.equal((await call(q + '&audience=animal_shelters', 200)).data.listings[0].id, listing.id);
+      for (const user of [receiver, ngo]) await call('/requests', 403, { method: 'POST', cookie: user.cookie,
+        body: { listingId: listing.id, suitabilityConfirmed: true } });
+      await call('/requests', 400, { method: 'POST', cookie: shelter.cookie, body: { listingId: listing.id } });
+      const pending = (await call('/requests', 201, { method: 'POST', cookie: shelter.cookie,
+        body: { listingId: listing.id, suitabilityConfirmed: true } })).data;
+      const pickup = '/requests/pickup/' + listing.id;
+      await call(pickup, 403, { cookie: shelter.cookie });
+      await call('/requests/' + pending.id + '/approve', 200, { method: 'POST', cookie: donor.cookie });
+      assert.equal((await call(pickup, 200, { cookie: shelter.cookie })).data.pickupAddress, 'Private fixture address');
+      await call(pickup, 403, { cookie: ngo.cookie });
+      const before = (await call('/impact', 200)).data;
+      await call('/requests/' + pending.id + '/collect', 200, { method: 'POST', cookie: shelter.cookie });
+      await call(pickup, 403, { cookie: shelter.cookie });
+      const after = (await call('/impact', 200)).data;
+      assert.equal(after.completedCollections, before.completedCollections);
+      assert.deepEqual(after.quantities, before.quantities);
+      assert.deepEqual(after.animalShelters, {
+        donations: 1, completedCollections: 1, quantities: [{ unit: 'packets', quantity: 3 }],
+      });
+    });
   } finally {
     for (const client of sockets) client.disconnect();
     if (redis?.isOpen) await redis.quit();

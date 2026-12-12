@@ -3,6 +3,7 @@ import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-do
 import { api, formatDate, foodQuantity, owners, position, receivers, roleNames, useClock, useResource, demoMode } from './api';
 import { demoAccounts, resetDemo } from './demo';
 import { demoAreaLocations } from './demoData';
+import { CATEGORIES, LISTING_TYPES } from './constants/listingOptions';
 import { ConfirmButton, SaveButton, useAuth } from './auth';
 import { FoodSearch, ListingCard, ListingViews, ResultsMap } from './Listings';
 import { CategoryIcon, Icon } from './Icons';
@@ -189,12 +190,8 @@ export function Saved() {
 }
 
 const marketCategories = [
-  ['Cooked food', 'category', 'Cooked food'],
-  ['Groceries', 'category', 'Groceries'],
-  ['Fruit & veg', 'category', 'Produce'],
-  ['Bakery', 'category', 'Bakery'],
-  ['Free donations', 'type', 'donation'],
-  ['Surplus sales', 'type', 'sale'],
+  ...CATEGORIES.map(({ value, label }) => [label, 'category', value]),
+  ...LISTING_TYPES.map(({ value, label }) => [label, 'type', value]),
 ];
 
 function takeListings(resource, used, now, limit) {
@@ -311,6 +308,7 @@ export function Marketplace({ area, setArea, nearby, setNearby }) {
         <CategoryIcon name={value} />{label}
       </Link>)}
     </nav>
+    <Link className="button secondary" to={explore({ audience: 'animal_shelters' })}>Animal shelter donations</Link>
     {loading ? <p role="status">Loading food listings…</p> : <>
       <MarketShelf title={area ? 'Available in ' + area : 'Available near you'} listings={local} now={now} nearby={nearby} to={explore()} />
       {isNgo && <MarketShelf title="Free food donations" listings={free} now={now} nearby={nearby} to={explore({ type: 'donation' })} />}
@@ -554,15 +552,24 @@ function CollectionHistory({ items, to }) {
 }
 
 function Contributions({ completed }) {
-  const totals = {};
-  for (const item of completed || []) totals[item.unit] = (totals[item.unit] || 0) + Number(item.quantity);
+  const people = (completed || []).filter(item => item.listing?.audience !== 'animal_shelters');
+  const shelters = (completed || []).filter(item => item.listing?.audience === 'animal_shelters');
   return <section className="dashboard-section">
     <h2>Personal impact</h2>
-    {completed?.length > 0 && <p>{completed.filter(item => item.listing?.type === 'donation').length} completed donations · {completed.filter(item => item.listing?.type === 'sale').length} completed sales</p>}
     {completed?.length === 0 && <p>Food totals appear after your first completed collection.</p>}
-    {completed?.length > 0 && <ul className="quantity-list">{Object.entries(totals).map(([unit, value]) =>
-      <li key={unit}><strong>{value.toLocaleString('en-IN', { maximumFractionDigits: 2 })}</strong> {unit} collected</li>)}</ul>}
+    {people.length > 0 && <CollectionTotals items={people} label="Food for people" />}
+    {shelters.length > 0 && <CollectionTotals items={shelters} label="Food for animal shelters" />}
   </section>;
+}
+
+function CollectionTotals({ items, label }) {
+  const totals = {};
+  for (const item of items) totals[item.unit] = (totals[item.unit] || 0) + Number(item.quantity);
+  return <div><h3>{label}</h3>
+    <p>{items.filter(item => item.listing?.type === 'donation').length} completed donations · {items.filter(item => item.listing?.type === 'sale').length} completed sales</p>
+    <ul className="quantity-list">{Object.entries(totals).map(([unit, value]) =>
+      <li key={unit}><strong>{foodQuantity(value, unit)}</strong> collected</li>)}</ul>
+  </div>;
 }
 
 function RecentMessages() {

@@ -26,13 +26,19 @@ async function connect() {
   for (const command of schema.split(';')) {
     if (command.trim()) await pool.query(command);
   }
-  // Existing orders keep an unknown approval time. New approvals record it explicitly.
-  const [columns] = await pool.query("SHOW COLUMNS FROM orders LIKE 'approved_at'");
-  if (!columns.length) {
-    try {
-      await pool.query('ALTER TABLE orders ADD COLUMN approved_at TIMESTAMP NULL DEFAULT NULL');
-    } catch (error) {
-      if (error.code !== 'ER_DUP_FIELDNAME') throw error;
+  // Keep legacy account and order records intact.
+  const migrations = [
+    ['orders', 'approved_at', 'TIMESTAMP NULL DEFAULT NULL'],
+    ['users', 'ngo_type', "ENUM('food_relief','animal_shelter') DEFAULT NULL"],
+  ];
+  for (const [table, column, definition] of migrations) {
+    const [columns] = await pool.query('SHOW COLUMNS FROM ' + table + ' LIKE ?', [column]);
+    if (!columns.length) {
+      try {
+        await pool.query('ALTER TABLE ' + table + ' ADD COLUMN ' + column + ' ' + definition);
+      } catch (error) {
+        if (error.code !== 'ER_DUP_FIELDNAME') throw error;
+      }
     }
   }
   await mongoose.connect(process.env.MONGO_URI || 'mongodb://127.0.0.1:27017/grably', {

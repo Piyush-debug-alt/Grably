@@ -4,9 +4,6 @@ const storageKey = 'grably-demo-v1';
 const listingRoles = ['donor', 'receiver', 'organiser'];
 const requestRoles = ['donor', 'receiver', 'ngo', 'organiser'];
 const photos = new Map();
-const samplePhotoOwners = {
-  'food-1': 1, 'food-2': 2, 'food-3': 1, 'food-4': 4, 'food-5': 1, 'food-6': 1, 'food-8': 1, 'food-9': 4, 'food-10': 1, 'food-13': 1, 'food-15': 1, 'food-16': 1,
-};
 let memory;
 
 function read() {
@@ -75,9 +72,8 @@ function notify(state, userId, message, link) {
 
 function listingView(state, item) {
   const visible = item.status !== 'withdrawn' && !item.mediaHidden;
-  const samplePhoto = visible && item.demo && !item.samplePhotoReplaced && samplePhotoOwners[item.id] === item.ownerId;
-  const imageUrl = visible ? photos.get(item.id) || (samplePhoto ? '/demo-food/' + item.id + '.webp' : null) : null;
-  return { ...item, ownerName: nameOf(state, item.ownerId), imageUrl, samplePhoto };
+  const imageUrl = visible ? photos.get(item.id) || null : null;
+  return { ...item, ownerName: nameOf(state, item.ownerId), imageUrl };
 }
 
 function eventView(state, item, user) {
@@ -92,7 +88,7 @@ function requestView(state, request) {
     ...request, listingName: item.name, ownerName: nameOf(state, item.ownerId), receiverName: nameOf(state, request.receiverId),
     expiresAt: item.expiresAt, area: item.area, listingQuantity: item.quantity, listingUnit: item.unit,
     quantity: item.quantity, unit: item.unit,
-    listing: { category: item.category, type: item.type, price: item.price,
+    listing: { category: item.category, type: item.type, audience: item.audience, price: item.price,
       imageUrl: listingView(state, item).imageUrl, status: item.status },
   };
 }
@@ -115,6 +111,7 @@ function browse(state, query) {
   const hasPrice = query.has('minPrice') || query.has('maxPrice');
   const rows = state.listings.filter(item => {
     if (!available(item)) return false;
+    if ((item.audience || 'people') !== (query.get('audience') || 'people')) return false;
     for (const key of ['category', 'diet', 'type']) if (query.get(key) && query.get(key) !== item[key]) return false;
     if (search && ![item.name, item.description, item.area].join(' ').toLowerCase().includes(search)) return false;
     if (area && !item.area.toLowerCase().includes(area)) return false;
@@ -160,16 +157,24 @@ function expire(state) {
 }
 
 function stats(state) {
-  const completed = state.requests.filter(request => request.status === 'collected');
+  const completed = state.requests.filter(request => request.status === 'collected').map(request => find(state.listings, request.listingId, 'Listing'));
+  const shelters = state.listings.filter(item => item.audience === 'animal_shelters');
+  const people = state.listings.filter(item => item.audience !== 'animal_shelters');
+  const shelterTotals = {};
   const byUnit = {};
-  for (const request of completed) {
-    const item = find(state.listings, request.listingId, 'Listing');
-    byUnit[item.unit] = (byUnit[item.unit] || 0) + item.quantity;
+  let shelterCollections = 0;
+  for (const item of completed) {
+    const isShelter = item.audience === 'animal_shelters';
+    const totals = isShelter ? shelterTotals : byUnit;
+    if (isShelter) shelterCollections++;
+    totals[item.unit] = (totals[item.unit] || 0) + item.quantity;
   }
   return {
-    totalListings: state.listings.length, donations: state.listings.filter(item => item.type === 'donation').length,
-    sales: state.listings.filter(item => item.type === 'sale').length, completedCollections: completed.length,
-    completedOrders: completed.length, totalEvents: state.events.length,
+    totalListings: people.length, donations: people.filter(item => item.type === 'donation').length,
+    sales: people.filter(item => item.type === 'sale').length, completedCollections: completed.length - shelterCollections,
+    completedOrders: completed.length - shelterCollections, totalEvents: state.events.length,
+    animalShelters: { donations: shelters.length, completedCollections: shelterCollections,
+      quantities: Object.entries(shelterTotals).map(([unit, quantity]) => ({ unit, quantity })) },
     quantities: Object.entries(byUnit).map(([unit, quantity]) => ({ unit, quantity })), totalUsers: state.users.length,
     activeListings: state.listings.filter(available).length, upcomingEvents: state.events.filter(item => !item.cancelled && item.startsAt > now()).length,
     reportedListings: new Set(state.reports.map(report => report.listingId)).size,
@@ -201,6 +206,7 @@ function authentication(state, user, method, id, body) {
     if (!['donor', 'receiver', 'ngo', 'organiser'].includes(body.role)) fail(400, 'Select a public demo role.');
     const account = { id: nextId(state.users), name: body.name.trim().slice(0, 80), role: body.role, createdAt: now(),
       donorKind: body.role === 'donor' ? body.donorKind : '', notificationsEnabled: true };
+    if (account.role === 'ngo') account.ngoType = body.ngoType === 'animal_shelter' ? 'animal_shelter' : 'food_relief';
     if (!account.name) fail(400, 'Enter a fictional display name.');
     account.email = 'fakeuser' + account.id + '@example.test';
     state.users.push(account);
@@ -239,14 +245,20 @@ function listings(state, user, method, id, body, query) {
     if (event.organiserId !== user.id || event.endsAt > now() || event.cancelled || input.type !== 'donation') fail(400, 'Only completed events can contribute leftover donations.');
   }
   const result = item || { id: 'food-' + crypto.randomUUID(), ownerId: user.id, createdAt: now(), status: 'available', demo: true };
-  for (const key of ['name', 'description', 'category', 'unit', 'type', 'area', 'diet', 'ingredients', 'allergens', 'storage', 'preparedAt', 'pickupWindow', 'expiresAt']) {
+  const audience = input.audience || 'people';
+  if (item && (item.audience || 'people') !== audience) fail(400, 'The donation audience cannot change after publishing.');
+  if (audience === 'animal_shelters' && (eventId || input.type !== 'donation' || input.shelterFoodConfirmed !== 'yes' ||
+      !input.ingredients?.trim() || !input.foodCondition?.trim() || !input.intendedAnimals?.trim())) {
+    fail(400, 'Complete the shelter donation information and food condition confirmation.');
+  }
+  result.audience = audience;
+  for (const key of ['name', 'description', 'category', 'unit', 'type', 'area', 'diet', 'ingredients', 'allergens', 'storage', 'preparedAt', 'pickupWindow', 'expiresAt', 'foodCondition', 'intendedAnimals']) {
     if (input[key] !== undefined) result[key] = input[key].trim();
   }
   Object.assign(result, { quantity: Number(input.quantity), price: input.type === 'sale' ? Number(input.price) : null,
     donorKind: user.role === 'organiser' ? 'event organiser' : user.donorKind, eventId, updatedAt: now() });
   result.location = { coordinates: demoAreaLocations[input.area] || demoAreaLocations.Chandigarh };
   if (input.photo?.size) {
-    if (samplePhotoOwners[result.id] === result.ownerId) result.samplePhotoReplaced = true;
     if (photos.has(result.id)) URL.revokeObjectURL(photos.get(result.id));
     photos.set(result.id, URL.createObjectURL(input.photo));
   }
@@ -279,6 +291,10 @@ function requests(state, user, method, id, action, body) {
     const item = find(state.listings, body.listingId, 'Listing');
     if (item.ownerId === user.id) fail(400, 'You cannot request your own listing.');
     if (!available(item)) fail(409, 'This listing is no longer available.');
+    if (item.audience === 'animal_shelters') {
+      if (user.role !== 'ngo' || user.ngoType !== 'animal_shelter') fail(403, 'Only animal shelter NGOs can request this donation.');
+      if (body.suitabilityConfirmed !== true) fail(400, 'Confirm that your shelter has assessed the food for suitability.');
+    }
     if (state.requests.some(row => row.listingId === item.id && row.receiverId === user.id)) fail(409, 'You already requested this listing.');
     const row = { id: nextId(state.requests), listingId: item.id, receiverId: user.id, status: 'pending', createdAt: now() };
     state.requests.unshift(row);

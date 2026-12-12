@@ -252,6 +252,10 @@ export function AccountForm({ register = false }) {
               </div>
             </fieldset>
             {role === 'donor' && <label>Donor category<select name="donorKind"><option value="household">Household</option><option value="restaurant">Restaurant</option></select></label>}
+            {role === 'ngo' && <label>Organisation type<select name="ngoType">
+              <option value="food_relief">Food Relief NGO</option>
+              <option value="animal_shelter">Animal Shelter</option>
+            </select></label>}
             {(role === 'ngo' || role === 'organiser') && <small className="muted">You can add your organisation name later in My Profile.</small>}
           </>}
           {error && <p className="notice error" role="alert">{error}</p>}

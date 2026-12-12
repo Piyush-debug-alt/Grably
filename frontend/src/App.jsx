@@ -9,7 +9,11 @@ import { Chat, Messages, PickupRequests, Requests } from './Requests';
 import { Admin, EventDetails, EventEditor, Events, Impact } from './Community';
 import { Home, Help, Footer, Team } from './Public';
 import { Icon } from './Icons';
+import { BrandMark } from './components/BrandMark';
 import './App.css';
+import './styles/theme.css';
+import './styles/components.css';
+import './styles/pages.css';
 
 const titles = {
   '/marketplace': 'Marketplace', '/browse': 'Explore food', '/events': 'Events', '/login': 'Sign in',
@@ -188,7 +192,7 @@ export default function App() {
   const homeTargets = { food: '/browse', upcoming: '/events', how: '/help#how', about: '/help#about',
     faq: '/help#faq', safety: '/help#safety', privacy: '/help#privacy', reporting: '/help#reporting', team: teamLink };
   const home = loading ? <p role="status" className="shell">Loading Grably…</p>
-    : user ? <Navigate to={Object.hasOwn(homeTargets, activeSection) ? homeTargets[activeSection] : homePath} replace /> : <Home />;
+    : user ? <Navigate to={Object.hasOwn(homeTargets, activeSection) ? homeTargets[activeSection] : homePath} replace /> : <Home setNearby={setNearby} />;
   const themeControl = <button className="secondary theme-toggle" aria-label={themeLabel} title={themeLabel} onClick={toggleTheme}>
     <svg key={theme} width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
       {theme === 'dark' ? <><circle cx="12" cy="12" r="4" /><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5" /></>
@@ -197,7 +201,7 @@ export default function App() {
   </button>;
   const navigation = <header className={user ? 'site-header marketplace-header' : 'site-header'}>
       <div className="shell header-inner">
-        <Link to={user ? homePath : '/#top'} className="brand">Grably</Link>
+        <Link to={user ? homePath : '/#top'} className="brand"><BrandMark />Grably</Link>
         <button id="menu-toggle" className="menu-toggle secondary" aria-expanded={menu} aria-controls="main-navigation" onClick={() => { setMenu(!menu); setAccountPanel(''); }}>Menu</button>
         <nav id="main-navigation" className={menu ? 'expanded' : ''} aria-label="Main navigation">
           {user ? <>
@@ -322,13 +326,14 @@ function Workspace({ navigation, connection, error, type }) {
 function AuthLayout({ themeControl, connection }) {
   return <div className="auth-page">
     <header className="auth-header">
-      <Link to="/" className="brand">Grably</Link>
+      <Link to="/" className="brand"><BrandMark />Grably</Link>
       <div className="actions">
         <Link className="auth-back" to="/"><Icon name="arrowLeft" size={16} /> Back to home</Link>
         {themeControl}
       </div>
     </header>
-    <main id="main" className="auth-main" tabIndex={-1}>{connection}<Outlet /></main>
+    <div className="auth-body"><aside className="auth-art" aria-hidden="true"><img src="/illustrations/auth.svg" alt="" /><p>Good food deserves a second chance.</p></aside>
+    <main id="main" className="auth-main" tabIndex={-1}>{connection}<Outlet /></main></div>
     <div className="auth-links" aria-label="Account help">
       <Link to="/help#privacy">Privacy</Link><Link to="/help#contact">Help</Link>
     </div>

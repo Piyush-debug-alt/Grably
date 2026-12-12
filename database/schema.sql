@@ -5,6 +5,7 @@ CREATE TABLE IF NOT EXISTS users (
   password_hash VARCHAR(60) NOT NULL,
   role ENUM('donor','receiver','ngo','organiser','admin') NOT NULL,
   donor_kind ENUM('household','restaurant') DEFAULT NULL,
+  ngo_type ENUM('food_relief','animal_shelter') DEFAULT NULL,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 ) ENGINE=InnoDB;
 

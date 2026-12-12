@@ -53,7 +53,8 @@ function readSession(cookie) {
 
 async function userFromCookie(cookie, forSocket = false) {
   const { payload, key } = readSession(cookie);
-  const [user] = await sql(`SELECT u.id, u.name, u.email, u.role, u.donor_kind AS donorKind
+  const [user] = await sql(`SELECT u.id, u.name, u.email, u.role, u.donor_kind AS donorKind,
+    CASE WHEN u.role='ngo' THEN COALESCE(u.ngo_type, 'food_relief') END AS ngoType
     FROM users u WHERE u.id=? AND NOT EXISTS (SELECT 1 FROM revoked_sessions WHERE token_hash=?)`, [Number(payload.sub), key]);
   if (!user) fail(401, 'Sign in again.');
   user.sessionExpiresAt = payload.exp * 1000;
@@ -99,22 +100,25 @@ router.post('/register', limitAuth, async (req, res) => {
   if (!customerRoles.includes(input.role)) fail(400, 'Choose a valid account role.');
   const donorKind = input.role === 'donor' ? input.donorKind : null;
   if (input.role === 'donor' && !['household', 'restaurant'].includes(donorKind)) fail(400, 'Choose a donor category.');
+  const ngoType = input.role === 'ngo' ? input.ngoType ?? 'food_relief' : null;
+  if (input.role === 'ngo' && !['food_relief', 'animal_shelter'].includes(ngoType)) fail(400, 'Choose an NGO organisation type.');
   const hash = await bcrypt.hash(password, 12);
   let result;
   try {
-    result = await sql('INSERT INTO users (name, email, password_hash, role, donor_kind) VALUES (?, ?, ?, ?, ?)',
-      [name, email, hash, input.role, donorKind]);
+    result = await sql('INSERT INTO users (name, email, password_hash, role, donor_kind, ngo_type) VALUES (?, ?, ?, ?, ?, ?)',
+      [name, email, hash, input.role, donorKind, ngoType]);
   } catch (error) {
     if (error.code === 'ER_DUP_ENTRY') fail(409, 'This email is already registered.');
     throw error;
   }
-  const user = { id: result.insertId, name, email, role: input.role, donorKind };
+  const user = { id: result.insertId, name, email, role: input.role, donorKind, ngoType };
   res.status(201).json(issueSession(res, user));
 });
 
 router.post('/login', limitAuth, async (req, res) => {
   const input = req.body || {};
-  const [user] = await sql('SELECT id, name, email, role, donor_kind AS donorKind, password_hash FROM users WHERE email = ?',
+  const [user] = await sql(`SELECT id, name, email, role, donor_kind AS donorKind, password_hash,
+    CASE WHEN role='ngo' THEN COALESCE(ngo_type, 'food_relief') END AS ngoType FROM users WHERE email = ?`,
     [emailOf(input.email)]);
   const password = passwordOf(input.password);
   if (!user || !await bcrypt.compare(password, user.password_hash)) fail(401, 'Incorrect email or password.');

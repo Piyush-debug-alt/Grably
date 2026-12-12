@@ -1,0 +1,36 @@
+/* Grably redesign tokens. Loaded AFTER App.css so these override the old values. */
+:root {
+  --ink: #141a15;
+  --muted: #55625a;
+  --canvas: #fbfaf5;
+  --surface: #ffffff;
+  --soft: #eef5e8;
+  --hero: #dcefd2;
+  --line: #e1e6da;
+  --input-line: #a9b6a8;
+  --accent: #2b7a3b;
+  --accent-hover: #1f6030;
+  --heading: #0f1a12;
+  --nav: #fbfaf5;
+  --panel-radius: 16px;
+  --control-radius: 10px;
+  --display: "Trebuchet MS", "Segoe UI", system-ui, -apple-system, sans-serif;
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+[data-theme="dark"] {
+  --ink: #f4f4f1;
+  --muted: #b4b8b2;
+  --canvas: #0b0b0b;
+  --nav: #101010;
+  --hero: #101810;
+  --surface: #1a1a1a;
+  --soft: #222622;
+  --line: #2c2f2c;
+  --input-line: #6a6f6a;
+  --accent: #4caf50;
+  --accent-hover: #5bbd60;
+  --heading: #f7f7f4;
+}
+h1, h2, h3 { font-family: var(--display); letter-spacing: -.02em; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }

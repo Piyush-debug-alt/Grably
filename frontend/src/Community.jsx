@@ -188,7 +188,7 @@ export function EventEditor({ edit = false }) {
 
 function Stats({ data }) {
   const figures = [
-    ['Total listings', data.totalListings], ['Donations', data.donations],
+    ['Listings for people', data.totalListings], ['Donations for people', data.donations],
     ['Sale listings', data.sales], ['Food collections', data.completedCollections],
     ['Completed donations', data.completedDonations], ['Completed surplus sales', data.completedSales],
     ['Events', data.totalEvents],
@@ -202,6 +202,11 @@ function Stats({ data }) {
       {data.quantities.length ? <ul>{data.quantities.map(item => <li key={item.unit}>{item.quantity} {item.unit}</li>)}</ul>
         : <p>No collections yet.</p>}
     </section>
+    {data.animalShelters && <section className="panel">
+      <h2>Animal shelter donations</h2>
+      <p>{data.animalShelters.donations} listings · {data.animalShelters.completedCollections} completed collections</p>
+      <ul>{data.animalShelters.quantities.map(item => <li key={item.unit}>{item.quantity} {item.unit} collected for shelters</li>)}</ul>
+    </section>}
   </>;
 }
 
@@ -212,12 +217,16 @@ export function Impact() {
 
 function AdminStats({ data }) {
   const groups = [
-    ['Platform activity', [['Total users', data.totalUsers], ['Active listings', data.activeListings], ['Total listings', data.totalListings], ['Completed collections', data.completedCollections]]],
+    ['Platform activity', [['Total users', data.totalUsers], ['Active listings', data.activeListings],
+      ['Total listings', data.totalListings + (data.animalShelters?.donations || 0)],
+      ['Completed collections', data.completedCollections + (data.animalShelters?.completedCollections || 0)]]],
     ['Food sharing', [['Donation listings', data.donations], ['Sale listings', data.sales],
-      ['Completed donations', data.completedDonations], ['Completed surplus sales', data.completedSales]]],
+      ['Completed collections', data.completedCollections], ['Completed donations', data.completedDonations], ['Completed surplus sales', data.completedSales]]],
     ['Moderation', [['Reported listings', data.reportedListings], ['Open reports', data.openReports]]],
     ['Events', [['Total events', data.totalEvents], ['Upcoming events', data.upcomingEvents]]],
   ];
+  if (data.animalShelters) groups.push(['Animal shelter donations', [['Donation listings', data.animalShelters.donations],
+    ['Completed collections', data.animalShelters.completedCollections]]]);
   return <div className="admin-metrics">
     {groups.map(([group, facts]) => <section key={group} className="admin-stat-group">
       <h2>{group}</h2>

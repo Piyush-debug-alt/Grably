@@ -1,7 +1,7 @@
 const { Schema, model } = require('mongoose');
 
 const categories = ['Cooked food', 'Groceries', 'Produce', 'Bakery', 'Other'];
-const units = ['kg', 'L', 'servings', 'items'];
+const units = ['g', 'kg', 'ml', 'L', 'pieces', 'packets', 'items', 'servings'];
 
 function requiresPhoto() {
   return !this.demo;
@@ -14,7 +14,7 @@ const listingSchema = new Schema({
   donorKind: String,
   eventId: { type: Schema.Types.ObjectId, ref: 'Event' },
   name: { type: String, required: true, maxlength: 100 },
-  description: { type: String, required: true, maxlength: 1000 },
+  description: { type: String, maxlength: 1000 },
   diet: { type: String, enum: ['unspecified', 'vegetarian', 'vegan', 'non-vegetarian'], default: 'unspecified' },
   ingredients: { type: String, maxlength: 400 },
   allergens: { type: String, maxlength: 250 },
@@ -25,6 +25,9 @@ const listingSchema = new Schema({
   quantity: { type: Number, required: true, min: 0.01, max: 100000 },
   unit: { type: String, enum: units, required: true },
   type: { type: String, enum: ['donation', 'sale'], required: true },
+  audience: { type: String, enum: ['people', 'animal_shelters'], default: 'people' },
+  foodCondition: { type: String, maxlength: 400 },
+  intendedAnimals: { type: String, maxlength: 150 },
   price: { type: Number, min: 0.01, max: 100000 },
   area: { type: String, required: true, maxlength: 100 },
   pickupAddress: { type: String, required: true, maxlength: 250, select: false },

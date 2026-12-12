@@ -57,7 +57,7 @@ async function requestList(field, id) {
   if (!rows.length) return rows;
   // Request cards need historical food details even when public discovery hides the listing.
   const listings = await Listing.find({ _id: { $in: rows.map(item => item.listingId) } })
-    .select('area quantity unit expiresAt category type price imageUrl mediaHidden status pickupWindow').lean();
+    .select('area quantity unit expiresAt category type audience price imageUrl mediaHidden status pickupWindow').lean();
   const byId = new Map(listings.map(item => [String(item._id), item]));
   const now = new Date();
   return rows.map(({ orderStatus, ...row }) => {
@@ -77,7 +77,7 @@ async function requestList(field, id) {
     return {
       ...row, area: item.area, expiresAt: item.expiresAt, listingQuantity: item.quantity, listingUnit: item.unit,
       listing: {
-        category: item.category, type: item.type, price: item.price, status,
+        category: item.category, type: item.type, audience: item.audience || 'people', price: item.price, status,
         imageUrl: item.mediaHidden || status === 'withdrawn' ? null : item.imageUrl,
         pickupWindow: item.pickupWindow,
       },
@@ -117,6 +117,10 @@ router.post('/', async (req, res) => {
     await lockListing(connection, id);
     const item = await Listing.findById(id);
     checkAvailable(item);
+    if (item.audience === 'animal_shelters') {
+      if (req.user.role !== 'ngo' || req.user.ngoType !== 'animal_shelter') fail(403, 'Only animal shelter NGOs can request this donation.');
+      if (req.body.suitabilityConfirmed !== true) fail(400, 'Confirm that your shelter has assessed the food for suitability.');
+    }
     const [order] = await sql('SELECT id FROM orders WHERE listing_id=?', [id], connection);
     if (order) fail(409, 'This lot is already assigned.');
     if (item.ownerId === req.user.id) fail(400, 'You cannot request your own listing.');

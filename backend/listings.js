@@ -13,7 +13,7 @@ const router = express.Router();
 const mediaFolder = path.resolve(process.env.MEDIA_DIR || path.join(__dirname, 'media'));
 const localMedia = (process.env.MEDIA_DRIVER || 'local') === 'local';
 const upload = multer({ storage: multer.memoryStorage(), limits: {
-  fileSize: 2 * 1024 * 1024, files: 1, fields: 20, fieldSize: 2048,
+  fileSize: 2 * 1024 * 1024, files: 1, fields: 24, fieldSize: 2048,
 } }).single('photo');
 
 function publicListing(item) {
@@ -21,6 +21,7 @@ function publicListing(item) {
     id: String(item._id), ownerId: item.ownerId, ownerName: item.ownerName, donorKind: item.donorKind,
     name: item.name, description: item.description, category: item.category, quantity: item.quantity,
     unit: item.unit, type: item.type, price: item.price, area: item.area, location: item.location,
+    audience: item.audience || 'people', foodCondition: item.foodCondition, intendedAnimals: item.intendedAnimals,
     imageUrl: item.mediaHidden ? null : item.imageUrl, mediaHidden: item.mediaHidden,
     demo: item.demo === true,
     capturedAt: item.capturedAt, expiresAt: item.expiresAt,
@@ -48,15 +49,36 @@ function listingFields(input) {
   if (!['unspecified', 'vegetarian', 'vegan', 'non-vegetarian'].includes(diet)) fail(400, 'Choose a valid food type.');
   const preparedAt = input.category === 'Cooked food' && input.preparedAt ? date(input.preparedAt, 'preparation time') : null;
   if (preparedAt && preparedAt > new Date()) fail(400, 'Preparation time cannot be in the future.');
+  const audience = input.audience ?? 'people';
+  if (!['people', 'animal_shelters'].includes(audience)) fail(400, 'Choose a donation audience.');
+  const area = text(input.area, 'Public area', 100);
+  const pickupAddress = text(input.pickupAddress, 'Pickup address', 250);
+  const normalise = value => value.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+  const privateAddress = normalise(pickupAddress);
+  if ((privateAddress && normalise(area).includes(privateAddress)) || /-?\d+\.\d+\s*[,;]\s*-?\d+\.\d+/.test(area)) {
+    fail(400, 'Use a neighbourhood or town for the public area. Enter the exact address only in private pickup details.');
+  }
+  let shelterFields = {};
+  if (audience === 'animal_shelters') {
+    if (input.type !== 'donation') fail(400, 'Animal shelter listings must be free donations.');
+    if (input.shelterFoodConfirmed !== 'yes') fail(400, 'Confirm the food is unexpired and shows no signs of spoilage.');
+    shelterFields = {
+      foodCondition: text(input.foodCondition, 'Food condition', 400),
+      intendedAnimals: text(input.intendedAnimals, 'Intended animals', 150),
+      ingredients: text(input.ingredients, 'Ingredients or product label', 400),
+    };
+  }
   return {
-    name: text(input.name, 'Item name', 100), description: text(input.description, 'Description', 1000),
+    name: text(input.name, 'Item name', 100),
+    description: input.description === undefined || (typeof input.description === 'string' && !input.description.trim())
+      ? '' : text(input.description, 'Description', 1000),
     category: input.category, quantity, unit: input.unit, type: input.type, price,
-    area: text(input.area, 'Public area', 100), pickupAddress: text(input.pickupAddress, 'Pickup address', 250),
-    expiresAt, diet, preparedAt,
+    area, pickupAddress, audience, expiresAt, diet, preparedAt,
     ingredients: input.ingredients ? text(input.ingredients, 'Ingredients', 400) : '',
     allergens: input.allergens ? text(input.allergens, 'Allergens', 250) : '',
     storage: input.storage ? text(input.storage, 'Storage instructions', 250) : '',
     pickupWindow: input.pickupWindow ? text(input.pickupWindow, 'Pickup window', 120) : '',
+    ...shelterFields,
   };
 }
 
@@ -171,6 +193,9 @@ async function rememberExpiry(item) {
 
 router.get('/', async (req, res) => {
   const filters = { status: 'available', expiresAt: { $gt: new Date() } };
+  const audience = req.query.audience ?? 'people';
+  if (!['people', 'animal_shelters'].includes(audience)) fail(400, 'Choose a donation audience.');
+  filters.audience = audience === 'animal_shelters' ? audience : { $ne: 'animal_shelters' };
   if (req.query.excludeDemo === '1') filters.demo = { $ne: true };
   const orders = await sql('SELECT listing_id FROM orders');
   if (orders.length) filters._id = { $nin: orders.map(order => order.listing_id) };
@@ -266,6 +291,7 @@ router.post('/', authenticate, listingOwner, upload, async (req, res) => {
   const pickupPoint = readPickupPoint(req.body);
   let eventId;
   if (req.body.eventId) {
+    if (fields.audience !== 'people') fail(400, 'Event leftover listings are donations for people.');
     eventId = mongoId(req.body.eventId);
     const event = await Event.findOne({ _id: eventId, organiserId: req.user.id, cancelled: false, endsAt: { $lte: new Date() } });
     if (!event || fields.type !== 'donation') fail(400, 'Leftover listings must be donations from one of your completed events.');
@@ -307,6 +333,7 @@ router.patch('/:id', authenticate, listingOwner, upload, async (req, res) => {
       await lockListing(connection, id);
       const item = await Listing.findById(id).select('+imageKey');
       if (!item || item.ownerId !== req.user.id) fail(404, 'Listing not found.');
+      if ((item.audience || 'people') !== fields.audience) fail(400, 'The donation audience cannot change after publishing.');
       const [order] = await sql('SELECT id FROM orders WHERE listing_id=?', [id], connection);
       if (order || item.status !== 'available' || item.expiresAt <= new Date()) fail(409, 'This listing can no longer be edited.');
       if (item.eventId && fields.type !== 'donation') fail(400, 'Event leftovers must be donated.');

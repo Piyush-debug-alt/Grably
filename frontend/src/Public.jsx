@@ -2,7 +2,9 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useClock, useResource, formatDate, foodQuantity, demoMode } from './api';
 import { ListingCard } from './Listings';
-import { CategoryIcon, Icon } from './Icons';
+import { Icon } from './Icons';
+import { SearchBar } from './components/SearchBar';
+import { CategoryStrip } from './components/CategoryStrip';
 
 const steps = [
   ['Find food', [
@@ -15,11 +17,6 @@ const steps = [
     ['Review requests', 'Open Incoming Requests and approve one person to collect the listing.'],
     ['Confirm handover', 'Use chat to arrange the pickup and mark the food collected once it has changed hands.'],
   ]],
-];
-const categories = [
-  ['Cooked food', 'category=Cooked+food', 'cooked'], ['Groceries', 'category=Groceries', 'groceries'],
-  ['Fruit & vegetables', 'category=Produce', 'produce'], ['Bakery', 'category=Bakery', 'bakery'],
-  ['Free donations', 'type=donation', 'donation'], ['Surplus sales', 'type=sale', 'sale'],
 ];
 const faqs = [
   ['Which accounts can publish food?', 'Donors, receivers and event organisers can donate or sell. NGO accounts can request donations and paid food for collection.'],
@@ -60,45 +57,29 @@ function HowItWorks() {
   </HomeSection>;
 }
 
-const heroTitle = 'Surplus food for local pickup';
 
-function HeroHeading() {
-  const [length, setLength] = useState(() =>
-    window.matchMedia('(prefers-reduced-motion: reduce)').matches ? heroTitle.length : 1);
-  useEffect(() => {
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-    const started = performance.now();
-    let frame;
-    function type(now) {
-      const count = Math.min(heroTitle.length, 1 + Math.floor((now - started) / 32));
-      setLength(count);
-      if (count < heroTitle.length) frame = requestAnimationFrame(type);
-    }
-    frame = requestAnimationFrame(type);
-    return () => cancelAnimationFrame(frame);
-  }, []);
+const reasons = [
+  ['Reduce food waste', 'Meals and groceries reach people before they expire.', 'cooked'],
+  ['Find affordable surplus', 'Browse free donations and surplus sales near you.', 'sale'],
+  ['Share with neighbours and NGOs', 'Households, restaurants and organisers can share extra food.', 'donation'],
+  ['Pickup stays private', 'The public sees an approximate area. The exact address unlocks only after approval.', 'other'],
+];
 
-  return <h1 aria-label={heroTitle}>
-    <span className="hero-title-full" aria-hidden="true">{heroTitle}</span>
-    <span className="hero-title-typed" aria-hidden="true">{heroTitle.slice(0, length)}</span>
-  </h1>;
+function WhyGrably() {
+  return <HomeSection id="why" band>
+    <h2 className="why-title">Why use Grably?</h2>
+    <div className="why-grid">
+      {reasons.map(([title, text, art], index) => <article key={title} className={'why-item why-' + index}>
+        <img src={'/categories/' + art + '.svg'} alt="" width="56" height="56" loading="lazy" />
+        <div><h3>{title}</h3><p>{text}</p></div>
+      </article>)}
+      <img className="why-center" src="/illustrations/why.svg" alt="" aria-hidden="true" loading="lazy" />
+    </div>
+  </HomeSection>;
 }
 
-function PickupPreview() {
-  return <figure className="pickup-preview">
-    <figcaption>From listing to pickup</figcaption>
-    <ol>
-      <li><span className="pickup-step-icon"><Icon name="location" /></span>
-        <div><strong>Approximate area</strong><p>Visible on the public map</p></div></li>
-      <li><span className="pickup-step-icon"><Icon name="chat" /></span>
-        <div><strong>Request and arrange collection</strong><p>Talk with the person sharing the food</p></div></li>
-      <li><span className="pickup-step-icon"><Icon name="lock" /></span>
-        <div><strong>Private pickup details</strong><p>Shared with the approved requester</p></div></li>
-    </ol>
-  </figure>;
-}
 
-export function Home() {
+export function Home({ setNearby }) {
   useEffect(() => {
     if (!('IntersectionObserver' in window) || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
     const observer = new IntersectionObserver(entries => {
@@ -119,28 +100,26 @@ export function Home() {
   const active = food.data?.listings.filter(item => Date.parse(item.expiresAt) > now).slice(0, 3);
   const upcoming = events.data?.filter(item => Date.parse(item.startsAt) > now).slice(0, 3);
   return <>
-    <section id="top" className="hero"><div className="shell home-hero">
+    <section id="top" className="hero hero-rich"><div className="shell home-hero">
       <div className="hero-copy">
-        <HeroHeading />
-        <p>Donate or sell extra meals and groceries from your household, restaurant or event. Nearby people and NGOs can request food and arrange collection.</p>
+        <p className="eyebrow">Surplus food · local pickup</p>
+        <h1>Good food deserves a second chance.</h1>
+        <p>Find free and surplus meals and groceries near you, or share what you can’t finish. Pickup is arranged directly with the publisher.</p>
+        <SearchBar setNearby={setNearby} />
         <div className="actions hero-actions">
           <Link className="button" to="/browse">Explore Food</Link>
-          <Link className="button secondary" to="/register">Get Started</Link>
+          <Link className="button secondary" to="/listings/new?type=donation">Share surplus food</Link>
         </div>
       </div>
-      <PickupPreview />
+      <div className="hero-art" aria-hidden="true"><img src="/illustrations/hero.svg" alt="" width="520" height="440" /></div>
     </div></section>
-    <HomeSection id="categories" band>
-      <h2>Explore categories</h2>
-      <div className="category-grid">{categories.map(([label, query, icon]) =>
-        <Link key={label} to={'/browse?' + query}><CategoryIcon name={icon} size={20} />{label}</Link>
-      )}</div>
-    </HomeSection>
+    <HomeSection id="categories"><CategoryStrip /></HomeSection>
     <HomeSection id="food">
       <div className="heading"><h2>Available food</h2><Link to="/browse">View all listings</Link></div>
       {active?.length ? <div className="cards">{active.map(item => <ListingCard key={item.id} listing={item} now={now} />)}</div> :
         sectionStatus(food, <p className="section-state">No food is available right now. <Link to="/listings/new?type=donation">Have surplus to share?</Link></p>)}
     </HomeSection>
+    <WhyGrably />
     <HowItWorks />
     <HomeSection id="upcoming" band>
       <div className="heading"><h2>Upcoming events</h2><Link to="/events">View all events</Link></div>
